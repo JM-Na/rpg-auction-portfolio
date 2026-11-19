@@ -102,7 +102,7 @@ erDiagram
 
 ## Gold 타입과 상한
 
-- 가용·예약 잔액, 시작가, 성공 입찰 금액, 기록하는 요청 금액에 `BIGINT`를 쓴다. 시작가와 성공 입찰 금액은 `NOT NULL`과 범위 `CHECK`로 **1~1,000,000,000 Gold**를 보장한다. 범위를 벗어난 입력의 응답과 멱등성 기록 여부는 별도로 결정한다.
+- 가용·예약 잔액, 시작가, 성공 입찰 금액, 기록하는 요청 금액에 `BIGINT`를 쓴다. 시작가와 성공 입찰 금액은 `NOT NULL`과 범위 `CHECK`로 **1~1,000,000,000 Gold**를 보장한다. 입찰 요청의 금액이 이 범위를 벗어나면 `400`으로 처리하고 멱등성 결과를 저장하지 않는다.
 - 모든 지갑의 가용·예약 Gold를 합한 전체 보유량은 **10^15 Gold** 이하다. 가입 보너스를 포함해 새 Gold를 만드는 경로는 `gold_supply`의 단일 행을 갱신하고, 지갑 지급과 함께 커밋하거나 롤백한다.
 - 건별 상한은 지갑별 보유 한도가 아니다. 입찰·예약 해제·마감 정산은 기존 Gold를 이동하므로 전체 보유량을 바꾸지 않으며, 이 경로에서 전체 잔액을 합산하거나 전역 락을 획득할 필요는 없다. 낙찰 대금도 판매자 지갑에 건별 상한을 다시 적용하지 않는다.
 
@@ -139,6 +139,93 @@ erDiagram
 
 경매 쓰기 트랜잭션은 `READ COMMITTED`를 사용한다. 경매·지갑·아이템을 잠글 때 PK와 FK 참조 대상 키를 변경하지 않는 경로의 기본 행 락은 `FOR NO KEY UPDATE`다. 이 모드와 합의한 획득 순서를 함께 적용한다. 키 변경이나 삭제를 도입하는 경로는 필요한 락을 별도로 검토한다. 실제 DDL에서 외래 키 검사가 획득하는 락과의 상호작용도 검증한다. [PostgreSQL 17 행 락](https://www.postgresql.org/docs/17/explicit-locking.html)
 
+## 입찰 API와 멱등성 기록
+
+JSON 본문에서 `requestId`(UUID)와 `amount`를 받는다. `requestId`는 DB의 `bid_requests.request_id`에 대응하고, 요청을 구분하는 범위는 기존과 같은 `(member_id, auction_id, request_id)`다. 먼저 JSON·UUID·금액 범위를 검증한다. 유효한 요청은 대상 경매를 잠금 조회한 뒤 기존 결과를 확인하고, 신규 요청에 대해서만 입찰 조건을 판정한다.
+
+| 처리 결과 | HTTP 응답 | `bid_requests` 처리 |
+| --- | --- | --- |
+| 입찰 성공 | `201 Created` | `ACCEPTED`와 입찰 ID를 같은 트랜잭션에서 기록한다. |
+| 경매 상태·입찰 가능 시간·상대 금액 조건 불충족, 잔액 부족, 현재 최고 입찰자의 증액 | `409 Conflict` | 정상 거절 결과를 기록하고 커밋한다. |
+| 판매자의 자기 경매 입찰 | `403 Forbidden` | 정상 거절 결과를 기록하고 커밋한다. |
+| 유효한 요청의 같은 키와 같은 금액 | 기존 `201`, `409` 또는 `403` | 기존 결과를 반환한다. |
+| 유효한 요청의 같은 키와 다른 금액 | `409 BID_REQUEST_CONFLICT` | 기존 결과를 유지한다. |
+| 잘못된 JSON·UUID·금액 형식 또는 금액 범위 위반 | `400 BID_INVALID_REQUEST` | DB 입찰 처리를 시작하지 않으며 결과를 저장하지 않는다. |
+| 대상 경매 없음 | `404 BID_AUCTION_NOT_FOUND` | 경매 행을 찾을 수 없으면 결과를 저장하지 않고 종료한다. |
+
+일시적 실패의 `503` 응답과 같은 요청 ID·금액으로 재시도하는 규칙은 [입찰 전체 처리 제한과 오류 응답](#입찰-전체-처리-제한과-오류-응답)을 따른다.
+
+### 성공 응답
+
+커밋된 입찰은 `201 Created`와 `Location: /auctions/{auctionId}/bids/{bidId}`를 반환한다. `Location`은 생성된 입찰의 URI이고, 이 URI의 상세 조회 `GET` 구현은 후속 작업으로 둔다.
+
+```json
+{
+  "bidId": "481",
+  "auctionId": "72",
+  "requestId": "97ea9d15-431a-490c-bb16-80528e2e08fe",
+  "amount": 500,
+  "acceptedAt": "2026-11-19T01:30:00Z"
+}
+```
+
+`bidId`와 `auctionId`는 `BIGINT` 정밀도를 보존하도록 JSON 문자열로 반환한다. `requestId`는 UUID 문자열이고 `amount`는 정수 Gold다. `acceptedAt`은 필요한 락을 모두 획득한 뒤 입찰을 승인한 DB 판정 시각이며, `bids.accepted_at`에 저장한 값을 UTC로 직렬화한다. 같은 키와 금액의 성공 재요청에는 저장된 입찰 기준으로 같은 본문과 `Location`을 반환한다.
+
+### 정상 거절 응답
+
+정상 거절은 아래 사유 코드를 `bid_requests.outcome`에 저장하고, 커밋 후 Problem Details(`application/problem+json`)로 응답한다.
+
+| 사유 | HTTP | `code` |
+| --- | --- | --- |
+| 가용 Gold 부족 | `409 Conflict` | `BID_INSUFFICIENT_GOLD` |
+| 첫 입찰이 시작가 미만 | `409 Conflict` | `BID_BELOW_STARTING_PRICE` |
+| 기존 최고가 이하 | `409 Conflict` | `BID_NOT_ABOVE_CURRENT_PRICE` |
+| 입찰 시작 전 | `409 Conflict` | `BID_AUCTION_NOT_STARTED` |
+| 입찰 기한 만료 또는 이미 마감 | `409 Conflict` | `BID_AUCTION_ENDED` |
+| 취소된 경매 | `409 Conflict` | `BID_AUCTION_CANCELLED` |
+| 현재 최고 입찰자가 다시 입찰 | `409 Conflict` | `BID_ALREADY_HIGHEST` |
+| 판매자의 자기 경매 입찰 | `403 Forbidden` | `BID_SELLER_NOT_ALLOWED` |
+
+```json
+{
+  "title": "Conflict",
+  "status": 409,
+  "code": "BID_INSUFFICIENT_GOLD",
+  "detail": "가용 Gold가 부족합니다.",
+  "requestId": "97ea9d15-431a-490c-bb16-80528e2e08fe",
+  "retryable": false
+}
+```
+
+`retryable: false`는 같은 요청의 결과가 확정됐다는 뜻이다. 같은 키와 금액으로 재요청하면 당시의 상태와 사유 코드를 반환한다. 잔액 충전이나 입찰 시작 후처럼 조건이 달라져 새 입찰을 제출하려면 새 `requestId`를 사용한다.
+
+### 입력·대상·요청 키 오류
+
+세 오류의 응답 형식은 Problem Details(`application/problem+json`)다. 본문에 `title`, `status`, `code`, `detail`, `retryable: false`를 담고, 유효한 UUID를 읽을 수 있을 때만 `requestId`를 포함한다. 유효한 입력을 처리한 뒤 발생하는 `404`와 금액 충돌 `409`에는 `requestId`가 포함된다. `retryable: false`는 같은 요청을 그대로 자동 재시도해도 해결되지 않는다는 의미다.
+
+| 상황 | HTTP | `code` | 클라이언트 동작 |
+| --- | --- | --- | --- |
+| 잘못된 JSON, UUID, 금액 형식 또는 금액 범위 위반 | `400 Bad Request` | `BID_INVALID_REQUEST` | `errors`를 보고 입력을 수정한다. |
+| 대상 경매 없음 | `404 Not Found` | `BID_AUCTION_NOT_FOUND` | 경매 ID를 확인하거나 목록을 새로고침한다. |
+| 같은 요청 키와 다른 금액 | `409 Conflict` | `BID_REQUEST_CONFLICT` | 기존 결과를 확인하려면 원래 요청 ID와 금액을 사용한다. 새 금액으로 입찰하려면 새 요청 ID를 사용한다. |
+
+`errors` 배열은 `400`에만 포함하며, 각 항목에 오류 `code`와 식별할 수 있을 때 `field`를 담는다. 잘못된 UUID는 `requestId`의 `INVALID_UUID`, 금액 범위 위반은 `amount`의 `OUT_OF_RANGE`로 표시한다. JSON 자체를 읽을 수 없으면 `field` 없이 `MALFORMED_JSON`을 사용한다.
+
+```json
+{
+  "title": "Bad Request",
+  "status": 400,
+  "code": "BID_INVALID_REQUEST",
+  "detail": "입찰 요청의 입력값을 확인해 주세요.",
+  "retryable": false,
+  "errors": [
+    { "field": "requestId", "code": "INVALID_UUID" }
+  ]
+}
+```
+
+`400`과 `404`는 멱등성 결과를 저장하지 않는다. 금액 충돌 `409`는 새 결과를 저장하지 않고 기존 결과를 유지한다.
+
 ## 입찰에서 읽고 쓰는 행
 
 입찰 서비스는 요청 한 번의 DB 작업을 R2DBC `TransactionalOperator`로 감싼다. 진입점에 바깥 트랜잭션을 두지 않고, 재시도는 이 경계 밖에 둔다. 정상 거절은 거절 기록을 저장한 뒤 결과 값으로 완료해 커밋한다. 데드락 오류(`40P01`)는 안에서 처리하지 않고 경계 밖으로 전파한다. 롤백이 끝난 다음, 같은 요청 ID로 새 트랜잭션에서 경매 락부터 다시 수행한다. [Spring의 TransactionalOperator](https://docs.spring.io/spring-framework/reference/data-access/transaction/programmatic.html) · [PostgreSQL 17 오류 코드](https://www.postgresql.org/docs/17/errcodes-appendix.html)
@@ -158,7 +245,7 @@ erDiagram
 | 동일 키, 다른 금액 | 경매 락, 기존 요청 금액 조회 | 충돌 응답. 기존 결과 유지. |
 | 데드락으로 롤백된 요청 재처리 | 같은 키로 새 트랜잭션 시작. 경매, 요청 결과, 현재 최고 입찰과 잔액을 다시 읽음. | 재검증 결과에 따라 성공 또는 거절을 커밋. 기존 확정 결과가 있으면 그대로 반환. |
 
-성공한 입찰과 결과는 모두 같은 트랜잭션에서 커밋한다. 성공 결과를 삽입할 때 요청 금액과 입찰 금액은 같은 값에서 기록하고, 복합 외래 키로 결과가 같은 경매와 회원의 입찰을 가리키도록 보장한다. 정상 거절은 결과만 저장하고 커밋한다. 같은 경매의 입찰 경로가 모두 경매 락부터 획득하면 같은 멱등성 키의 신규 처리가 직렬화되고, PK가 DB에서도 중복 삽입을 차단한다. 존재하지 않는 경매의 요청은 이 FK 구조에서 기록할 수 없으므로, 해당 오류도 멱등성 보장 범위에 넣을지 별도 결정이 필요하다. 데드락 재시도는 [확정된 재시도 정책](#입찰-재시도와-락-대기-제한)을 따른다.
+성공한 입찰과 결과는 모두 같은 트랜잭션에서 커밋한다. 성공 결과를 삽입할 때 요청 금액과 입찰 금액은 같은 값에서 기록하고, 복합 외래 키로 결과가 같은 경매와 회원의 입찰을 가리키도록 보장한다. 정상 거절은 결과만 저장하고 커밋한다. 같은 경매의 입찰 경로가 모두 경매 락부터 획득하면 같은 멱등성 키의 신규 처리가 직렬화되고, PK가 DB에서도 중복 삽입을 차단한다. 대상 경매가 없으면 `404`를 반환하며 경매를 참조할 멱등성 행은 삽입하지 않는다. 데드락 재시도는 [확정된 재시도 정책](#입찰-재시도와-락-대기-제한)을 따른다.
 
 신규 입찰은 필요한 락을 모두 얻은 뒤 `clock_timestamp()`를 한 번 읽는다. `OPEN`이고 `starts_at <= 판정 시각 < ends_at`일 때만 입찰할 수 있다. 락 대기 중 마감에 도달하면 거절하며, 기한 전에 판정을 통과했다면 커밋이 기한을 지나도 유효하다. 유예 중에 확정된 거절도 같은 요청 키로 재시도하면 그대로 반환한다. 입찰이 시작된 뒤 다시 입찰하려면 새 요청 키를 사용한다. 이미 닫힌 경매나 동일 키 재요청은 추가 지갑 락 없이 처리할 수 있다. [PostgreSQL 17 날짜·시간 함수](https://www.postgresql.org/docs/17/functions-datetime.html)
 
@@ -195,7 +282,7 @@ erDiagram
 
 생성 순서는 **회원 → 지갑·공급량·아이템 종류 → 개별 아이템 → 경매 → 입찰 → 경매의 최고 입찰 복합 FK → 멱등성 결과**를 권장한다. 회원·아이템·거래 이력의 FK는 초기에는 연쇄 삭제 없이 유지하는 안이다. DB에서 직접 보장할 수 있는 제약과 회원·지갑 동시 생성 및 지갑 합 대사처럼 트랜잭션에서 유지해야 할 규칙을 구분한다.
 
-첫 스키마는 Flyway의 [V1 마이그레이션](../src/main/resources/db/migration/V1__create_auction_schema.sql)으로 관리한다. `outcome`은 성공 코드 `ACCEPTED` 또는 확정된 비즈니스 거절 사유 코드를 담는 단일 필드다. 비즈니스 결과의 API 응답과 UUID 전달 위치는 별도로 결정한다.
+첫 스키마는 Flyway의 [V1 마이그레이션](../src/main/resources/db/migration/V1__create_auction_schema.sql)으로 관리한다. `outcome`은 성공 코드 `ACCEPTED` 또는 확정된 비즈니스 거절 사유 코드를 담는 단일 필드다. HTTP 상태와 멱등성 결과의 기록 기준은 [입찰 API 계약](#입찰-api와-멱등성-기록)을 따른다.
 
 V1에는 PK·유일 제약과 아이템당 `OPEN` 하나를 보장하는 부분 유일 인덱스를 포함한다. 마감 대상 조회를 구현할 때 `(ends_at, id) WHERE status = 'OPEN'` 인덱스를 다시 검토한다.
 
@@ -205,7 +292,7 @@ V1에는 PK·유일 제약과 아이템당 `OPEN` 하나를 보장하는 부분 
 | --- | --- |
 | 데드락 재시도 | 최초 1회에 자동 재시도 최대 2회, 총 3회. SQLSTATE `40P01`만 자동 재시도한다. |
 | 백오프 | 첫 재시도 기준 50ms, 두 번째 기준 100ms에 ±25% 무작위 편차를 준다. 대기는 이전 트랜잭션이 롤백된 뒤에 한다. |
-| 락 대기 제한 | 시도마다 트랜잭션 시작 직후 `SET LOCAL lock_timeout = '2s'`를 적용한다. 락 획득 한 건당 제한이며, 아래의 전체 처리 제한도 함께 적용한다. |
+| 락 대기 제한 | 시도마다 트랜잭션 시작 직후 `lock_timeout = '2s'`를 현재 트랜잭션에 적용한다. 락 획득 한 건당 제한이며, 아래의 전체 처리 제한도 함께 적용한다. |
 | 락 대기 초과 | `55P03`은 일시적 경합으로 처리한다. 자동 재시도나 확정 거절 기록 없이 롤백하고, 호출자가 같은 요청 ID로 재시도할 수 있게 한다. |
 
 PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 기본 설정에서 데드락 감지가 먼저 실행될 여유를 준다. `SET LOCAL`의 적용 범위는 현재 트랜잭션이다. [락 감지 설정](https://www.postgresql.org/docs/17/runtime-config-locks.html) · [락 대기 제한](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-LOCK-TIMEOUT) · [SET LOCAL](https://www.postgresql.org/docs/17/sql-set.html)
@@ -213,6 +300,8 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 ### 입찰 전체 처리 제한과 오류 응답
 
 인증·기본 입력 검증 뒤 첫 DB 연결을 기다리기 시작하는 시점부터 **전체 5초**를 적용한다. 이 제한은 트랜잭션과 재시도 바깥에서 적용하며, 트랜잭션마다 초기화하지 않는다. DB 연결 대기, 쿼리·락 대기, 롤백, 백오프와 재시도, 커밋을 모두 포함한다. 5초 제한이 먼저 도달하면 남은 재시도 횟수가 있어도 새 시도를 시작하지 않는다.
+
+매 시도에서 요청의 남은 시간을 PostgreSQL 17의 트랜잭션 로컬 `transaction_timeout`에도 적용한다. 응답 제한이 도달한 뒤 실행 중인 SQL이 락을 계속 보유하는 시간을 제한하기 위한 설정이다. PostgreSQL이 먼저 세션을 종료해 `25P04`를 반환한 경우에도 전체 처리 초과로 응답한다. [PostgreSQL 17 트랜잭션 제한](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT)
 
 아래 세 응답은 모두 `503 Service Unavailable`, `Content-Type: application/problem+json`, `Retry-After: 1`을 사용한다. [HTTP 503 표준](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4) · [Problem Details 표준](https://www.rfc-editor.org/rfc/rfc9457.html)
 
@@ -239,7 +328,7 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 
 | 우선순위 | 결정할 항목 | 이번 단계의 완료 기준 |
 | --- | --- | --- |
-| 2. 가입·등록·입찰 구현 전 | 회원 식별과 요청·응답 계약 | 인증 설계에서 이메일·로그인 ID와 가입 중복을 판별할 키 및 응답을 결정한다. 등록 시 허용할 경매 기간과 입찰의 요청 형식·실패 코드를 정한다. 잘못된 금액·형식이나 존재하지 않는 경매 요청을 어느 단계에서 거절하고 멱등성 기록에 남길지 결정한다. |
+| 2. 가입·등록 구현 전 | 회원 식별과 경매 기간 | 인증 설계에서 이메일·로그인 ID와 가입 중복을 판별할 키 및 응답을 결정한다. 등록 시 허용할 경매 기간을 정한다. 입찰 상세 조회 `GET`은 후속 작업이다. |
 | 3. 쓰기 서비스 구현 전 | 락 검증 | 마이그레이션을 적용한 PostgreSQL에서 락 순서와 외래 키의 암묵적 락이 어떻게 상호작용하는지 확인한다. [PostgreSQL 17 제약조건](https://www.postgresql.org/docs/17/ddl-constraints.html) |
 | 4. 마감 기능 공개 전 | 마감 실행과 재처리 | 기한이 지난 경매를 언제 조회하고, 실패한 마감을 어떻게 다시 처리하며, 미정산 경매를 어떻게 확인할지 정한다. 경매 한 건당 하나의 트랜잭션과 중복 정산 방지 규칙을 유지한다. |
 | 5. 이력 정리·회원 탈퇴 도입 전 | 보관 기간과 삭제 규칙 | 입찰 이력과 멱등성 결과의 보관 기간 및 보관 종료 뒤 같은 요청 키를 처리하는 방식을 정한다. 참조 중인 회원·경매·입찰을 삭제하거나 키를 바꾸는 기능은 락 순서와 기존 이력에 미치는 영향을 함께 검토한다. |
@@ -248,6 +337,8 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 
 ## 검증 기준
 
+- 성공은 `201`, 응답 필드 5개와 `Location`을 반환하고, 같은 요청에는 동일한 성공 응답을 반환하는지 확인한다. 각 정상 거절은 확정된 `409` 또는 `403`과 사유 코드를 사용하고 Problem Details의 `retryable`은 `false`여야 한다. 같은 키에 다른 금액은 기존 결과를 유지하고, 잘못된 입력의 `400`과 없는 경매의 `404`는 `bid_requests`에 행을 남기지 않아야 한다.
+- 입력·대상·요청 키 오류는 확정된 Problem Details 코드와 `retryable: false`를 반환하는지 확인한다. `errors`는 `400`에만 존재하고, `requestId`는 유효한 UUID를 읽을 수 없으면 생략해야 한다.
 - 정상 거절이 지갑·입찰 이력을 바꾸지 않고 멱등성 결과만 커밋하는지 확인한다. 데드락 후에는 실패한 시도의 변경이 남지 않고, 같은 요청 ID로 새 트랜잭션을 시작해 현재 상태를 다시 검증하는지 확인한다. 반복 데드락은 최초 시도를 포함해 총 3회로 제한한다.
 - 락 대기 초과 시 자동 재시도와 멱등성 결과 저장이 없고, 락이 풀린 뒤 같은 요청 ID로 다시 입찰할 수 있는지 확인한다.
 - 세 실패 경로에서 HTTP 503, 각 오류 코드, Problem Details 형식과 `Retry-After: 1`을 검증한다. 전체 5초 제한이 재시도마다 초기화되지 않으며, 커밋과 시간 초과가 겹친 경우 같은 요청 ID·금액으로 저장된 결과를 반환해 Gold가 중복 반영되지 않는지 확인한다.
