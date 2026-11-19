@@ -30,6 +30,15 @@
 - 등록의 락 대기 제한은 획득 한 건당 **2초**이고, 전체 처리 제한은 인증과 입력 검증 뒤 DB 연결 대기부터 커밋까지 **5초**다. 데드락은 롤백하고 서버에서 자동 재시도하지 않는다.
 - 락 대기 초과, 전체 처리 초과, 데드락에는 각각 `AUCTION_REGISTRATION_LOCK_TIMEOUT`, `AUCTION_REGISTRATION_PROCESSING_TIMEOUT`, `AUCTION_REGISTRATION_DEADLOCK`을 반환한다. 세 경우 모두 `503 Service Unavailable`, `retryable: true`, `Retry-After: 1`을 사용한다. 클라이언트는 1초 뒤 같은 요청 ID와 같은 본문으로 재시도한다. 전체 처리 초과 전에 커밋됐다면 재시도는 기존 성공을 재생한다.
 
+## 확정된 경매 등록 취소 API 계약
+
+- `POST /auctions/{auctionId}/cancel`의 경로에서 양의 BIGINT 경매 ID를 받는다. 요청 본문과 `requestId`는 없으며, 요청 회원은 인증 정보에서 식별한다.
+- 최초 성공과 같은 판매자의 중복 취소는 `200 OK`와 `auctionId`(문자열), `status: "CANCELLED"`, `cancelledAt`(UTC)을 반환한다. 중복 취소는 경매에 저장된 최초 `finalized_at`을 사용한다. 유예가 끝났거나 아이템이 재등록된 뒤에도 이전 경매의 성공 결과를 반환한다.
+- 신규 취소는 판매자의 `OPEN` 경매에 대해, 경매 행과 아이템 행을 순서대로 잠근 뒤 읽은 DB 시각이 `starts_at`보다 이른 경우에만 성공한다. 최초 취소는 `CANCELLED`와 `finalized_at`을 함께 확정한다.
+- 잘못된 경매 ID는 `400 AUCTION_CANCEL_INVALID_REQUEST`, 인증 정보가 없으면 `401 Unauthorized`, 없는 경매는 `404 AUCTION_NOT_FOUND`, 판매자가 아닌 회원은 `403 AUCTION_CANCEL_FORBIDDEN`을 반환한다. 이미 마감된 경매는 `409 AUCTION_CANCEL_ALREADY_CLOSED`, 유예가 끝난 `OPEN` 경매는 `409 AUCTION_CANCEL_WINDOW_EXPIRED`를 반환한다.
+- 락 대기는 획득 한 건당 **2초**, 전체 처리는 인증과 입력 검증 뒤 DB 연결 대기부터 커밋까지 **5초**로 제한한다. 락 대기 초과, 전체 처리 초과, 데드락은 각각 `AUCTION_CANCEL_LOCK_TIMEOUT`, `AUCTION_CANCEL_PROCESSING_TIMEOUT`, `AUCTION_CANCEL_DEADLOCK`으로 응답한다. 세 경우 모두 `503 Service Unavailable`, `retryable: true`, `Retry-After: 1`을 반환한다.
+- 데드락이 발생하면 취소 트랜잭션을 롤백하고 서버는 자동 재시도하지 않는다. 클라이언트는 `Retry-After: 1`에 따라 같은 판매자 인증으로 1초 뒤 같은 경매 ID에 다시 요청한다. 이미 취소가 확정됐다면 최초 성공 응답을 반환하며, 성공 기록이 없다면 현재 상태와 DB 시각으로 취소 가능 여부를 다시 판단한다. [경매 등록 취소 API와 중복 처리](bidding-db-design.md#경매-등록-취소-api와-중복-처리)
+
 ## 확정된 입찰 API 계약
 
 - 입찰 요청은 JSON 본문의 `requestId`로 UUID를 받는다. 클라이언트는 같은 입찰을 재시도할 때 요청 ID와 금액을 그대로 보낸다.

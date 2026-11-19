@@ -13,7 +13,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import tools.jackson.databind.JsonNode;
 
-/** 경매 등록과 입찰에서 공유하는 HTTP 입력 해석 및 오류 응답 규칙이다. */
+/** 경매 API에서 공유하는 HTTP 입력 해석 및 오류 응답 규칙이다. */
 public final class AuctionHttp {
 
     /** 정적 HTTP 규칙만 제공하는 클래스의 인스턴스 생성을 제한한다. */
@@ -59,7 +59,7 @@ public final class AuctionHttp {
     /** 상태와 사유 코드를 공통 Problem Details 및 필요한 재시도 헤더로 변환한다. */
     public static ResponseEntity<ProblemDetail> problem(HttpStatus status, String code, String detail,
             UUID requestId, List<Map<String, String>> errors) {
-        // 등록과 입찰 계약에서 자동 재요청을 안내하는 응답은 503이다. 필드 오류 목록은 입력 오류인 400에만 붙인다.
+        // 재요청을 안내하는 응답은 503이다. 필드 오류 목록은 입력 오류인 400에만 붙인다.
         boolean retryable = status == HttpStatus.SERVICE_UNAVAILABLE;
         var body = ProblemDetail.forStatusAndDetail(status, detail);
         body.setProperty("code", code);
