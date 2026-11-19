@@ -1,0 +1,261 @@
+# 입찰 ERD 및 DB 쓰기 경로 초안
+
+검토용 초안 · [이슈 #1](https://github.com/JM-Na/rpg-auction/issues/1) · [입찰 요구사항](bidding-requirements.md)
+
+Gold 보존, 입찰 변경의 원자성, 확정 거절의 저장, 멱등성 키 범위는 기존 합의를 따른다. **마감과 정산은 한 트랜잭션**에서 처리하고, **신규 입찰은 필요한 락을 모두 얻은 뒤의 DB 시각**으로 판정한다. **등록 후 5분간 판매자만 취소할 수 있으며**, 입찰 기간은 유예가 끝나는 시점부터 시작한다. 아이템 보관, 회원·지갑 동시 생성, 멱등성 복합 FK, Gold의 타입과 한도, 트랜잭션 격리 수준과 락 기준은 확정 사항이다. 미결정 항목은 아래에 따로 표시한다.
+
+## ERD 후보
+
+```mermaid
+erDiagram
+    MEMBERS ||--|| WALLETS : owns
+    MEMBERS ||--o{ AUCTIONS : sells
+    MEMBERS ||--o{ BIDS : places
+    MEMBERS ||--o{ BID_REQUESTS : submits
+    MEMBERS ||--o{ ITEM_INSTANCES : owns
+    ITEM_DEFINITIONS ||--o{ ITEM_INSTANCES : defines
+    ITEM_INSTANCES ||--o{ AUCTIONS : listed_in
+    AUCTIONS ||--o{ BIDS : records
+    AUCTIONS ||--o{ BID_REQUESTS : receives
+    BIDS o|--o| AUCTIONS : is_current_for
+    BIDS o|--o| BID_REQUESTS : is_result_of
+
+    MEMBERS {
+        bigint id PK "GENERATED ALWAYS AS IDENTITY"
+        string display_name
+        timestamptz created_at
+    }
+    WALLETS {
+        bigint member_id PK, FK
+        bigint available_gold
+        bigint reserved_gold
+    }
+    GOLD_SUPPLY {
+        smallint id PK "single row"
+        bigint outstanding_gold
+    }
+    AUCTIONS {
+        bigint id PK "GENERATED ALWAYS AS IDENTITY"
+        bigint seller_id FK
+        bigint item_id FK
+        bigint starting_bid_gold
+        string status
+        timestamptz listed_at
+        timestamptz starts_at
+        timestamptz ends_at
+        timestamptz finalized_at "nullable while OPEN"
+        bigint current_bid_id FK "nullable"
+    }
+    ITEM_DEFINITIONS {
+        bigint id PK "GENERATED ALWAYS AS IDENTITY"
+        string code UK
+        string name
+    }
+    ITEM_INSTANCES {
+        bigint id PK "GENERATED ALWAYS AS IDENTITY"
+        bigint item_definition_id FK
+        bigint owner_member_id FK
+    }
+    BIDS {
+        bigint id PK "GENERATED ALWAYS AS IDENTITY"
+        bigint auction_id FK
+        bigint bidder_id FK
+        bigint amount
+        timestamptz accepted_at
+    }
+    BID_REQUESTS {
+        bigint member_id PK, FK
+        bigint auction_id PK, FK
+        uuid request_id PK
+        bigint requested_amount
+        string outcome
+        bigint bid_id FK "nullable"
+    }
+```
+
+| 테이블 | 역할 및 제약 후보 |
+| --- | --- |
+| `members` | 경매에 참여하는 회원의 기준 테이블. 첫 마이그레이션의 `id`는 `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`로 확정한다. 판매자·입찰자·아이템 소유자 및 지갑과 멱등성 요청은 이 ID를 참조한다. 표시 이름과 생성 시각은 기본 필드 후보다. 이메일, 로그인 ID와 가입 중복을 판별할 키는 인증 설계에서 결정한다. |
+| `wallets` | `member_id`를 PK이자 FK로 써서 회원당 지갑을 최대 하나로 제한한다. 회원과 지갑을 같은 트랜잭션에서 생성한다. `available_gold`와 `reserved_gold`는 각각 0 이상이며, 가입 시 예약 잔액은 0이고 가용 잔액은 보너스 지급 여부에 따라 1,000 또는 0이다. |
+| `gold_supply` | 시스템의 전체 보유량을 추적하는 단일 행이다. `id = 1` 제약과 PK로 행을 하나로 제한하고, 빈 DB에는 초기값 0으로 생성한다. `outstanding_gold`는 전체 지갑의 가용·예약 Gold 합과 일치해야 하며, `NOT NULL`과 `CHECK`로 0 이상 `10^15` 이하로 제한한다. |
+| `auctions` | 판매자(`seller_id → members.id`), 등록 아이템(`item_id → item_instances.id`), 시작가(`starting_bid_gold`, 필수), 상태, 등록·입찰 시작·마감 예정 시각, 마감·취소 처리 시각(`finalized_at`), 현재 최고 입찰을 담는다. 시작가는 `1 <= starting_bid_gold <= 1000000000`이다. 아이템당 `OPEN` 경매는 최대 하나이며 종료된 경매 이력은 여러 건일 수 있다. `listed_at < starts_at < ends_at`를 보장한다. `finalized_at`은 `OPEN`이면 NULL, `CLOSED` 또는 `CANCELLED`이면 필수다. 첫 입찰 전 `current_bid_id`는 NULL이다. `(id, current_bid_id)`가 `bids(auction_id, id)`를 참조한다. |
+| `item_definitions` | 아이템 종류의 공통 정보와 고유 코드·이름을 담는 후보. 같은 종류의 검 여러 개가 정의 하나를 참조한다. |
+| `item_instances` | 실제 소유·경매 등록 단위인 개별 아이템이다. 종류는 `item_definition_id`, 소유자는 `owner_member_id`로 참조한다. 보관 여부는 해당 아이템의 `OPEN` 경매 존재로 판정한다. 소유자는 낙찰 정산 전까지 판매자로 유지한다. |
+| `bids` | 성공한 입찰의 이력을 추가한다. `bidder_id`는 `members.id`를 참조하고 금액은 `1 <= amount <= 1000000000`이다. 최고 입찰 참조용 `UNIQUE (auction_id, id)`, 멱등성 결과 참조용 `UNIQUE (auction_id, bidder_id, id)`를 둔다. |
+| `bid_requests` | PK는 `(member_id, auction_id, request_id)`이고 `request_id`는 `UUID`다. `member_id`는 요구사항의 `userId`에 해당한다. 성공 결과의 `(auction_id, member_id, bid_id)`는 `bids(auction_id, bidder_id, id)`를 참조한다. `outcome`은 필수이고, 성공일 때만 `bid_id`가 있도록 `CHECK`하며 NULL이 아닌 `bid_id`에는 유일성을 둔다. 거절은 사유를 기록한다. 같은 키의 다른 금액은 기존 결과를 덮어쓰지 않는다. |
+
+`auctions(item_id) WHERE status = 'OPEN'` 부분 유일 인덱스로 아이템이 두 경매에 동시에 보관되는 것을 DB에서 막는다. 유예 중인 경매와 마감 시각이 지났으나 정산이 커밋되지 않은 경매도 `OPEN`에 포함된다. 보관 상태를 아이템에 따로 저장하지 않는다.
+
+### 추가 테이블을 검토할 조건
+
+| 테이블 후보 | 도입 기준 |
+| --- | --- |
+| `gold_movements` | 초기 지급·예약·해제·정산 등 Gold 변동 이력을 조회하거나 잔액을 대사해야 할 때 검토한다. 도입한다면 지갑과 원장 기록을 같은 트랜잭션에 쓴다. |
+| `auction_settlements` | 수수료, 여러 지급 항목, 별도 정산 영수증이 필요할 때 검토한다. 현재 후보에서 단일 낙찰 결과의 상태·구매자·판매자·금액은 마감된 경매와 최고 입찰 이력으로 확인할 수 있다. |
+| `inventory_slots` 또는 별도 예약 테이블 | 보관함·슬롯·수량 등 위치 모델이 필요하면 인벤토리 테이블을, 경매 외의 예약이나 별도 예약 수명 주기가 필요하면 예약 테이블을 검토한다. 지금은 아이템 소유권과 `OPEN` 경매, 지갑과 최고 입찰로 표현한다. |
+
+이 후보들은 현재 쓰기 경로의 필수 테이블로 포함하지 않는다. 회원 정보와 아이템 종류는 참조의 기준이고, 입찰과 마감에서는 지갑·경매·입찰·요청 기록·개별 아이템이 변경 대상이다.
+
+최고가와 최고 입찰자는 `current_bid_id`가 가리키는 불변의 `bids` 행에서 읽는다. 별도 예약 행을 두지 않는 후보에서는 `OPEN` 경매의 현재 최고 입찰 금액이 해당 경매의 활성 예약이다. 마감 시각이 지났어도 정산이 커밋되기 전에는 예약을 유지한다. 마감 후 같은 참조는 낙찰 이력으로 남으며 활성 예약 합계에는 포함하지 않는다. 경매별 예약 합계와 `wallets.reserved_gold`의 일치는 같은 트랜잭션의 갱신과 통합 테스트로 검증한다.
+
+조회가 필요해질 때 검토할 인덱스는 입찰 이력의 `(auction_id, accepted_at, id)`, 마감 대상 검색의 `ends_at` 기준 열린 경매 부분 인덱스다.
+
+## Gold 타입과 상한
+
+- 가용·예약 잔액, 시작가, 성공 입찰 금액, 기록하는 요청 금액에 `BIGINT`를 쓴다. 시작가와 성공 입찰 금액은 `NOT NULL`과 범위 `CHECK`로 **1~1,000,000,000 Gold**를 보장한다. 범위를 벗어난 입력의 응답과 멱등성 기록 여부는 별도로 결정한다.
+- 모든 지갑의 가용·예약 Gold를 합한 전체 보유량은 **10^15 Gold** 이하다. 가입 보너스를 포함해 새 Gold를 만드는 경로는 `gold_supply`의 단일 행을 갱신하고, 지갑 지급과 함께 커밋하거나 롤백한다.
+- 건별 상한은 지갑별 보유 한도가 아니다. 입찰·예약 해제·마감 정산은 기존 Gold를 이동하므로 전체 보유량을 바꾸지 않으며, 이 경로에서 전체 잔액을 합산하거나 전역 락을 획득할 필요는 없다. 낙찰 대금도 판매자 지갑에 건별 상한을 다시 적용하지 않는다.
+
+## 입찰 유예와 시간 경계
+
+등록할 때 `listed_at`을 DB 시각으로 기록하고, `starts_at = listed_at + 5분`, `ends_at = starts_at + 선택한 경매 기간`을 저장한다. 예를 들어 14:00에 1시간짜리 경매를 등록하면 14:05에 입찰이 시작하고 15:05에 마감한다.
+
+등록 직후부터 마감 또는 취소까지 저장 상태를 `OPEN`으로 두고, DB 시각과 저장된 시각을 비교해 유예 중과 입찰 중을 구분한다. 입찰 시작을 위해 별도 상태 갱신 작업을 두지 않는다. 아래의 시각은 각 작업에 필요한 락을 획득한 뒤 읽은 DB 시각이다.
+
+| `OPEN` 경매의 구간 | 판매자 등록 취소 | 신규 입찰 |
+| --- | --- | --- |
+| `시각 < starts_at` | 허용 | 시작 전이므로 거절 |
+| `starts_at <= 시각 < ends_at` | 거절 | 다른 입찰 조건 충족 시 허용 |
+| `ends_at <= 시각` | 거절 | 입찰 기한 만료로 거절 |
+
+## 회원 가입과 Gold 발행 쓰기 경로
+
+전체 보유량의 컬럼명은 `gold_supply.outstanding_gold`로 확정한다. 모든 지갑의 가용·예약 Gold를 합한 값이다. 향후 Gold를 소각하면 이 값은 줄지만 누적 발행량은 그대로다.
+
+| 경로 | 읽기·락 | 쓰기 |
+| --- | --- | --- |
+| 신규 가입, 한도 충분 | 회원 신규 생성 확인, `gold_supply` 단일 행을 조건부 갱신 | 회원을 생성하고 전체 보유량을 1,000 늘린 뒤 가용 1,000·예약 0 Gold 지갑을 생성한다. |
+| 신규 가입, 남은 한도 1,000 미만 | 동일한 조건부 갱신에서 한도 부족 확인 | 회원과 잔액 0 Gold 지갑을 생성한다. 부분 지급은 하지 않는다. |
+| 이미 생성된 회원의 가입 재시도 | 기존 가입 여부 확인 | 전체 보유량과 지갑은 그대로다. |
+
+회원 생성, 조건부 보유량 증가, 지갑 생성은 같은 트랜잭션에서 처리한다. 새 회원을 만든 경우에만 보너스 지급을 시도한다. 양의 지급액에 대해 `outstanding_gold <= 한도 - 지급액`일 때만 증가시키는 단일 `UPDATE`를 실행한다. `READ COMMITTED`에서 같은 행을 갱신하는 요청은 앞선 갱신이 끝날 때까지 기다리고, PostgreSQL은 갱신된 행에서 조건을 다시 평가한다. 지갑 생성 실패는 회원과 보유량 증가를 함께 롤백한다. 단일 행이 누락되거나 DB 오류가 발생한 경우는 한도 부족으로 처리하지 않는다. [PostgreSQL 17 격리 수준](https://www.postgresql.org/docs/17/transaction-iso.html)
+
+## 공통 락 순서
+
+기존 회원의 지갑에 새 Gold를 지급하는 경로는 전체 보유량 행을 먼저 갱신한 뒤 지갑을 변경한다. 입찰·취소·마감·정산에서는 전체 보유량 행을 사용하지 않는다. 거래에 필요한 지갑은 임의 삭제하지 않는다. 경매 등록 시 판매자 지갑의 존재를 확인한다.
+
+1. **입찰·취소·마감**은 **기존 경매 → 필요한 지갑(회원 ID 오름차순, 중복 제거) → 필요한 아이템** 순서로 잠근다. 입찰은 아이템 락을 사용하지 않고 취소는 지갑 락을 사용하지 않는다. 유찰 마감은 지갑 락을 사용하지 않는다. 마감 배치는 후보 ID를 조회한 뒤 경매 한 건씩 별도 트랜잭션에서 실제 상태와 기한을 다시 확인한다.
+2. **등록·일반 인벤토리 변경**은 아이템을 먼저 잠근다. 잠근 다음 **별도 일반 `SELECT`**로 해당 아이템의 `OPEN` 경매를 확인한다. 보관 중이면 변경을 거절한다. 아이템을 잠근 상태에서 기존 경매나 지갑을 다시 잠그지 않는다. 마감이 경매를 잠근 채 같은 아이템을 기다리는 상황에서 순서를 역전시키면 교착될 수 있다.
+
+경매 쓰기 트랜잭션은 `READ COMMITTED`를 사용한다. 경매·지갑·아이템을 잠글 때 PK와 FK 참조 대상 키를 변경하지 않는 경로의 기본 행 락은 `FOR NO KEY UPDATE`다. 이 모드와 합의한 획득 순서를 함께 적용한다. 키 변경이나 삭제를 도입하는 경로는 필요한 락을 별도로 검토한다. 실제 DDL에서 외래 키 검사가 획득하는 락과의 상호작용도 검증한다. [PostgreSQL 17 행 락](https://www.postgresql.org/docs/17/explicit-locking.html)
+
+## 입찰에서 읽고 쓰는 행
+
+입찰 서비스는 요청 한 번의 DB 작업을 R2DBC `TransactionalOperator`로 감싼다. 진입점에 바깥 트랜잭션을 두지 않고, 재시도는 이 경계 밖에 둔다. 정상 거절은 거절 기록을 저장한 뒤 결과 값으로 완료해 커밋한다. 데드락 오류(`40P01`)는 안에서 처리하지 않고 경계 밖으로 전파한다. 롤백이 끝난 다음, 같은 요청 ID로 새 트랜잭션에서 경매 락부터 다시 수행한다. [Spring의 TransactionalOperator](https://docs.spring.io/spring-framework/reference/data-access/transaction/programmatic.html) · [PostgreSQL 17 오류 코드](https://www.postgresql.org/docs/17/errcodes-appendix.html)
+
+`READ COMMITTED`에서 먼저 PK로 대상 경매를 `FOR NO KEY UPDATE`로 잠근다. 그다음 **별도 SQL 문에서** `bid_requests`를 읽어 대기 중 다른 트랜잭션이 커밋한 결과를 볼 수 있게 한다. 보관된 동일 키를 먼저 검사해야, 경매가 마감된 뒤에도 기존 성공이나 거절을 그대로 재생할 수 있다. 신규 요청만 현재 상태와 최고 입찰을 확인하고 필요한 지갑을 공통 순서에 따라 잠근다. [PostgreSQL 17 격리 수준](https://www.postgresql.org/docs/17/transaction-iso.html)
+
+신규 요청의 입찰 금액은 건별 상한을 포함한 허용 범위 안에 있어야 한다. 경매 락을 얻은 뒤 판매자와 현재 최고 입찰자를 확인한다. 요청자가 둘 중 하나와 같으면 입찰을 거절한다. 최고 입찰이 없으면 요청 금액을 등록된 시작가와 비교하고, 최고 입찰이 있으면 그 금액과 비교한다. 추월당한 회원의 재입찰은 일반 신규 입찰과 동일하게 처리한다.
+
+| 경로 | 읽기·락 | 쓰기 |
+| --- | --- | --- |
+| 첫 입찰 성공 | 경매 락, 멱등성 키 조회, 요청가가 `starting_bid_gold` 이상인지 확인, 신규 입찰자 지갑 락 | 신규 지갑의 가용 Gold를 예약으로 이동. `bids` 추가, `auctions.current_bid_id` 갱신, 성공 결과 추가. |
+| 다른 사용자가 최고 입찰자 교체 | 경매 락, 멱등성 키·기존 최고 입찰 조회, 요청가가 기존 최고가를 초과하는지 확인, 신규·기존 입찰자 지갑 락 | 신규 입찰 금액 예약, 기존 최고 입찰 금액 해제. 새 입찰 추가, 경매의 참조 갱신, 성공 결과 추가. |
+| 판매자 본인 입찰 또는 현재 최고 입찰자의 증액 | 경매 락, 멱등성 키 조회, 판매자 또는 현재 최고 입찰자와 요청자 비교. 지갑 락은 필요하지 않다. | 거절 결과만 저장한다. 기존 최고 입찰과 Gold 예약은 유지한다. |
+| 상태·입찰 가능 시간·금액 조건 거절 | 경매 락, 멱등성 키·필요한 경우 기존 최고 입찰 조회. 시간 판정에 앞서 해당 요청에 필요한 락을 획득. | 시작 전, 기한 만료 등 사유가 담긴 거절 결과 추가. |
+| 잔액 부족 | 위 공통 절차로 필요한 지갑을 잠근 뒤 신규 입찰자의 가용 잔액 확인 | 거절 결과만 추가. 기존 최고 입찰자의 예약은 유지. |
+| 동일 키, 동일 요청 | 경매 락, 기존 결과 조회 | 기존 결과 반환. |
+| 동일 키, 다른 금액 | 경매 락, 기존 요청 금액 조회 | 충돌 응답. 기존 결과 유지. |
+| 데드락으로 롤백된 요청 재처리 | 같은 키로 새 트랜잭션 시작. 경매, 요청 결과, 현재 최고 입찰과 잔액을 다시 읽음. | 재검증 결과에 따라 성공 또는 거절을 커밋. 기존 확정 결과가 있으면 그대로 반환. |
+
+성공한 입찰과 결과는 모두 같은 트랜잭션에서 커밋한다. 성공 결과를 삽입할 때 요청 금액과 입찰 금액은 같은 값에서 기록하고, 복합 외래 키로 결과가 같은 경매와 회원의 입찰을 가리키도록 보장한다. 정상 거절은 결과만 저장하고 커밋한다. 같은 경매의 입찰 경로가 모두 경매 락부터 획득하면 같은 멱등성 키의 신규 처리가 직렬화되고, PK가 DB에서도 중복 삽입을 차단한다. 존재하지 않는 경매의 요청은 이 FK 구조에서 기록할 수 없으므로, 해당 오류도 멱등성 보장 범위에 넣을지 별도 결정이 필요하다. 데드락 재시도는 [확정된 재시도 정책](#입찰-재시도와-락-대기-제한)을 따른다.
+
+신규 입찰은 필요한 락을 모두 얻은 뒤 `clock_timestamp()`를 한 번 읽는다. `OPEN`이고 `starts_at <= 판정 시각 < ends_at`일 때만 입찰할 수 있다. 락 대기 중 마감에 도달하면 거절하며, 기한 전에 판정을 통과했다면 커밋이 기한을 지나도 유효하다. 유예 중에 확정된 거절도 같은 요청 키로 재시도하면 그대로 반환한다. 입찰이 시작된 뒤 다시 입찰하려면 새 요청 키를 사용한다. 이미 닫힌 경매나 동일 키 재요청은 추가 지갑 락 없이 처리할 수 있다. [PostgreSQL 17 날짜·시간 함수](https://www.postgresql.org/docs/17/functions-datetime.html)
+
+## 등록·마감·취소에서 읽고 쓰는 행
+
+등록 시에는 아이템을 잠근 뒤 소유자가 판매자와 일치하는지, 별도 조회로 `OPEN` 경매가 없는지 확인한다. 취소와 마감도 같은 아이템 행을 잠근 상태에서 경매 상태를 바꾼다. 따라서 인벤토리 변경은 아이템 락을 얻은 뒤 보관 종료나 소유권 변경을 함께 볼 수 있다.
+
+| 경로 | 읽기·락 | 쓰기 |
+| --- | --- | --- |
+| 경매 등록 | 시작가 범위 검증, 판매자 지갑 존재 확인, 아이템 락과 소유권 확인, 별도 SQL로 `OPEN` 경매 없음 확인, DB 등록 시각 조회 | 시작가와 등록·입찰 시작·마감 시각을 담은 `OPEN` 경매를 삽입한다. 아이템 행은 갱신하지 않는다. |
+| 마감 시각 도달, 입찰 있음 | 경매 락, `OPEN` 및 DB 시각이 `ends_at` 이상인지 확인, 최고 입찰 조회. 낙찰자·판매자 지갑을 회원 ID 순으로 잠근 뒤 아이템을 잠그고 소유자가 판매자인지 확인 | 낙찰자 예약 Gold에서 낙찰 금액을 빼고 판매자 가용 Gold에 같은 금액을 더한다. 아이템 소유자를 낙찰자로 바꾸고, 최고 입찰 참조를 유지한 채 경매를 `CLOSED`로 바꿔 보관을 해제한다. |
+| 마감 시각 도달, 입찰 없음 | 경매 락, 상태·시각·최고 입찰 없음 확인, 아이템 락과 판매자 소유권 확인 | 경매만 `CLOSED`로 바꾼다. 보관이 해제되어 판매자 인벤토리에서 이용할 수 있고, Gold와 아이템 소유권은 그대로다. |
+| 이미 마감·취소됨 또는 마감 전 | 경매 락, 상태·DB 시각 확인 | 변경 없이 종료한다. |
+| 유예 중 판매자의 등록 취소 | 경매 락, 판매자·`OPEN` 확인, 보관 아이템 락 후 DB 시각이 `starts_at`보다 이른지 확인 | 경매만 `CANCELLED`로 바꿔 보관을 해제한다. Gold와 아이템 소유권은 그대로다. |
+| 입찰 시작 이후 취소 또는 취소 권한 없음 | 경매 락, 상태와 요청자 확인. 시간 판정이 필요한 경우 보관 아이템 락 후 DB 시각 확인 | 취소를 거절한다. 경매·아이템·Gold는 변경하지 않는다. |
+
+마감과 취소는 상태를 바꾸는 같은 쓰기에서 DB 시각을 `finalized_at`에 기록한다. 이 값은 마감·취소를 처리한 시각이며 예정 마감 시각인 `ends_at`과 구분한다. 마감 상태와 처리 시각, Gold 이동, 아이템 이동은 함께 커밋하거나 모두 롤백한다. 중복 마감은 경매 락을 얻은 뒤 상태를 다시 확인하므로 커밋된 정산을 반복하지 않는다. 실패한 마감은 새 트랜잭션에서 다시 처리할 수 있다. 실패나 지연으로 상태가 `OPEN`에 남아 있더라도 기한이 지난 신규 입찰은 거절한다.
+
+입찰·마감·취소는 같은 경매 행에서 순서가 정해진다. 마감이 먼저 커밋되면 대기하던 신규 입찰은 최신 상태로 거절된다. 기한 전에 판정을 통과한 입찰이 먼저 커밋되면 마감은 그 입찰을 반영한다. 유예 중 판정을 통과한 취소가 먼저 커밋되면 대기하던 입찰은 취소 상태를 보고 거절한다. 취소가 락을 기다리는 동안 시작 시각에 도달했다면 입찰이 아직 없더라도 취소를 거절한다.
+
+## 첫 마이그레이션 최종 검토안
+
+아래 표는 합의된 ERD와 제약을 초기 DDL로 옮기기 위한 검토안이다. 자체 생성 PK인 `members.id`, `item_definitions.id`, `item_instances.id`, `auctions.id`, `bids.id`는 모두 `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`로 확정한다. 회원 ID를 그대로 쓰는 지갑 PK, 고정 키를 쓰는 전체 보유량 PK, 요청의 복합 PK는 각자의 기존 방식을 따른다. `bid_requests.request_id`의 타입은 `UUID`이고, `auctions.finalized_at`도 첫 마이그레이션에 포함한다. 표에서 NULL을 허용한다고 표시한 항목을 제외한 컬럼은 `NOT NULL`을 기본으로 제안한다.
+
+| 테이블 | 초기 컬럼과 제약 |
+| --- | --- |
+| `members` | `id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`, `display_name TEXT`, `created_at TIMESTAMPTZ`. 표시 이름에 유일성을 부여하지 않는다. |
+| `wallets` | `member_id BIGINT`를 PK 겸 회원 FK로 둔다. `available_gold`, `reserved_gold`는 `BIGINT`, 각각 0 이상이다. |
+| `gold_supply` | `id SMALLINT` PK, `CHECK (id = 1)`, `outstanding_gold BIGINT`는 0~`10^15`. 빈 DB에 `(1, 0)`을 초기화한다. |
+| `item_definitions`, `item_instances` | 두 테이블의 `id`는 `BIGINT IDENTITY` PK. 종류의 `code TEXT`는 유일하고 `name TEXT`를 둔다. 개별 아이템의 `item_definition_id`, `owner_member_id`는 각각 종류와 회원을 참조하는 `BIGINT` FK다. |
+| `auctions` | `id`는 `BIGINT IDENTITY` PK이며, `seller_id`와 `item_id`는 각각 회원과 개별 아이템의 `BIGINT` FK다. `starting_bid_gold BIGINT`는 1~10억, `status TEXT`는 `OPEN/CLOSED/CANCELLED`로 제한한다. `listed_at/starts_at/ends_at`은 `TIMESTAMPTZ`이며 순서를 검사한다. `finalized_at TIMESTAMPTZ`는 `OPEN`에서만 NULL이고, `current_bid_id BIGINT`는 NULL을 허용하되 취소 시 반드시 NULL이다. 최고 입찰에는 같은 경매를 확인하는 복합 FK를 두고, 아이템당 `OPEN` 하나를 부분 유일 인덱스로 보장한다. |
+| `bids` | `id`는 `BIGINT IDENTITY` PK이며, `auction_id`와 `bidder_id`는 경매와 회원의 `BIGINT` FK다. `amount BIGINT`는 1~10억, `accepted_at TIMESTAMPTZ`는 필수다. 최고 입찰 및 멱등성 참조를 위해 `(auction_id, id)`, `(auction_id, bidder_id, id)`에 각각 유일성을 둔다. |
+| `bid_requests` | `member_id/auction_id BIGINT`에 각각 회원·경매 FK를 두고, `request_id UUID`와 함께 복합 PK를 구성한다. `requested_amount BIGINT`와 `outcome TEXT`를 둔다. `bid_id BIGINT`는 성공에서만 필수이고 거절이면 NULL이다. NULL이 아닌 `bid_id`는 유일하며, 성공 시 같은 경매와 같은 회원의 입찰을 가리키는 복합 FK를 둔다. |
+
+생성 순서는 **회원 → 지갑·공급량·아이템 종류 → 개별 아이템 → 경매 → 입찰 → 경매의 최고 입찰 복합 FK → 멱등성 결과**를 권장한다. 회원·아이템·거래 이력의 FK는 초기에는 연쇄 삭제 없이 유지하는 안이다. DB에서 직접 보장할 수 있는 제약과 회원·지갑 동시 생성 및 지갑 합 대사처럼 트랜잭션에서 유지해야 할 규칙을 구분한다.
+
+첫 스키마는 Flyway의 [V1 마이그레이션](../src/main/resources/db/migration/V1__create_auction_schema.sql)으로 관리한다. `outcome`은 성공 코드 `ACCEPTED` 또는 확정된 비즈니스 거절 사유 코드를 담는 단일 필드다. 비즈니스 결과의 API 응답과 UUID 전달 위치는 별도로 결정한다.
+
+V1에는 PK·유일 제약과 아이템당 `OPEN` 하나를 보장하는 부분 유일 인덱스를 포함한다. 마감 대상 조회를 구현할 때 `(ends_at, id) WHERE status = 'OPEN'` 인덱스를 다시 검토한다.
+
+## 입찰 재시도와 락 대기 제한
+
+| 항목 | 확정 정책 |
+| --- | --- |
+| 데드락 재시도 | 최초 1회에 자동 재시도 최대 2회, 총 3회. SQLSTATE `40P01`만 자동 재시도한다. |
+| 백오프 | 첫 재시도 기준 50ms, 두 번째 기준 100ms에 ±25% 무작위 편차를 준다. 대기는 이전 트랜잭션이 롤백된 뒤에 한다. |
+| 락 대기 제한 | 시도마다 트랜잭션 시작 직후 `SET LOCAL lock_timeout = '2s'`를 적용한다. 락 획득 한 건당 제한이며, 아래의 전체 처리 제한도 함께 적용한다. |
+| 락 대기 초과 | `55P03`은 일시적 경합으로 처리한다. 자동 재시도나 확정 거절 기록 없이 롤백하고, 호출자가 같은 요청 ID로 재시도할 수 있게 한다. |
+
+PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 기본 설정에서 데드락 감지가 먼저 실행될 여유를 준다. `SET LOCAL`의 적용 범위는 현재 트랜잭션이다. [락 감지 설정](https://www.postgresql.org/docs/17/runtime-config-locks.html) · [락 대기 제한](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-LOCK-TIMEOUT) · [SET LOCAL](https://www.postgresql.org/docs/17/sql-set.html)
+
+### 입찰 전체 처리 제한과 오류 응답
+
+인증·기본 입력 검증 뒤 첫 DB 연결을 기다리기 시작하는 시점부터 **전체 5초**를 적용한다. 이 제한은 트랜잭션과 재시도 바깥에서 적용하며, 트랜잭션마다 초기화하지 않는다. DB 연결 대기, 쿼리·락 대기, 롤백, 백오프와 재시도, 커밋을 모두 포함한다. 5초 제한이 먼저 도달하면 남은 재시도 횟수가 있어도 새 시도를 시작하지 않는다.
+
+아래 세 응답은 모두 `503 Service Unavailable`, `Content-Type: application/problem+json`, `Retry-After: 1`을 사용한다. [HTTP 503 표준](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4) · [Problem Details 표준](https://www.rfc-editor.org/rfc/rfc9457.html)
+
+| 조건 | `code` | 처리 |
+| --- | --- | --- |
+| 락 대기 초과(`55P03`) | `BID_LOCK_TIMEOUT` | 롤백한다. 자동 재시도와 확정 거절 기록 없이 응답한다. |
+| 데드락(`40P01`) 자동 재시도 2회 소진 | `BID_RETRY_EXHAUSTED` | 마지막 시도의 롤백이 끝난 뒤 확정 거절 기록 없이 응답한다. |
+| 전체 처리 시간 5초 초과 | `BID_PROCESSING_TIMEOUT` | 새 재시도를 시작하지 않는다. 커밋 시점과 겹쳤다면 입찰이 이미 반영됐을 수 있으므로 응답에서 롤백을 보장하지 않는다. |
+
+```json
+{
+  "title": "Service Unavailable",
+  "status": 503,
+  "code": "BID_LOCK_TIMEOUT",
+  "detail": "다른 요청이 처리 중입니다. 같은 요청 ID와 입찰 금액으로 잠시 후 다시 시도해 주세요.",
+  "requestId": "97ea9d15-431a-490c-bb16-80528e2e08fe",
+  "retryable": true
+}
+```
+
+클라이언트는 1초 뒤 **같은 요청 ID와 같은 입찰 금액**으로 재시도한다. 이미 커밋된 결과가 있으면 이를 반환하고, 결과 없이 롤백됐다면 현재 상태를 다시 검증해 처리한다. 세 오류는 `bid_requests`에 확정 거절로 추가하지 않는다.
+
+## 남은 결정
+
+| 우선순위 | 결정할 항목 | 이번 단계의 완료 기준 |
+| --- | --- | --- |
+| 2. 가입·등록·입찰 구현 전 | 회원 식별과 요청·응답 계약 | 인증 설계에서 이메일·로그인 ID와 가입 중복을 판별할 키 및 응답을 결정한다. 등록 시 허용할 경매 기간과 입찰의 요청 형식·실패 코드를 정한다. 잘못된 금액·형식이나 존재하지 않는 경매 요청을 어느 단계에서 거절하고 멱등성 기록에 남길지 결정한다. |
+| 3. 쓰기 서비스 구현 전 | 락 검증 | 마이그레이션을 적용한 PostgreSQL에서 락 순서와 외래 키의 암묵적 락이 어떻게 상호작용하는지 확인한다. [PostgreSQL 17 제약조건](https://www.postgresql.org/docs/17/ddl-constraints.html) |
+| 4. 마감 기능 공개 전 | 마감 실행과 재처리 | 기한이 지난 경매를 언제 조회하고, 실패한 마감을 어떻게 다시 처리하며, 미정산 경매를 어떻게 확인할지 정한다. 경매 한 건당 하나의 트랜잭션과 중복 정산 방지 규칙을 유지한다. |
+| 5. 이력 정리·회원 탈퇴 도입 전 | 보관 기간과 삭제 규칙 | 입찰 이력과 멱등성 결과의 보관 기간 및 보관 종료 뒤 같은 요청 키를 처리하는 방식을 정한다. 참조 중인 회원·경매·입찰을 삭제하거나 키를 바꾸는 기능은 락 순서와 기존 이력에 미치는 영향을 함께 검토한다. |
+
+먼저 1단계의 초기 DDL 범위를 검토한다. 이후 단계의 API와 운영 기능은 그에 의존하는 구현을 시작하기 전에 확정한다.
+
+## 검증 기준
+
+- 정상 거절이 지갑·입찰 이력을 바꾸지 않고 멱등성 결과만 커밋하는지 확인한다. 데드락 후에는 실패한 시도의 변경이 남지 않고, 같은 요청 ID로 새 트랜잭션을 시작해 현재 상태를 다시 검증하는지 확인한다. 반복 데드락은 최초 시도를 포함해 총 3회로 제한한다.
+- 락 대기 초과 시 자동 재시도와 멱등성 결과 저장이 없고, 락이 풀린 뒤 같은 요청 ID로 다시 입찰할 수 있는지 확인한다.
+- 세 실패 경로에서 HTTP 503, 각 오류 코드, Problem Details 형식과 `Retry-After: 1`을 검증한다. 전체 5초 제한이 재시도마다 초기화되지 않으며, 커밋과 시간 초과가 겹친 경우 같은 요청 ID·금액으로 저장된 결과를 반환해 Gold가 중복 반영되지 않는지 확인한다.
+- 시작가와 입찰 금액의 범위 경계에서 1과 1,000,000,000은 허용하고 0과 1,000,000,001은 거절하는지 확인한다.
+- 남은 한도가 1,000인 상태에서 두 회원이 동시에 가입하면 한 명은 1,000 Gold, 다른 한 명은 0 Gold로 가입하는지 확인한다. 남은 한도가 999면 0 Gold로 가입해야 한다. 기존 회원의 재시도와 지갑 생성 실패 후에도 전체 보유량이 중복 증가하지 않고 지갑 합과 일치하는지 확인한다.
+- 첫 입찰은 시작가와 같을 때 허용하고 더 낮으면 거절한다. 이후 입찰은 현재 최고가와 같으면 거절한다. 판매자의 입찰과 현재 최고 입찰자의 증액은 거절 결과만 남기며, 다른 회원에게 추월당한 뒤에는 일반 입찰 조건으로 다시 입찰할 수 있는지 확인한다.
+- 지갑 생성을 실패시켰을 때 회원만 남지 않는지, 같은 회원에게 지갑을 중복 생성할 수 없는지 확인한다. 성공 결과에 다른 회원이나 경매의 입찰을 연결하거나, 거절 결과에 입찰 ID를 연결하면 제약에서 거부되는지도 확인한다.
+- 가용 Gold 700으로 서로 다른 경매에 500·400을 동시에 입찰하면 하나만 성공하고, 가용/예약 Gold가 각각 200/500 또는 300/400인지 확인한다. 같은 키의 동시 처리가 한 번만 반영되는지, 거절이 재생되는지, 부분 변경이 롤백되는지도 확인한다.
+- 입찰과 마감의 실행 순서가 바뀌는 경우, 락 대기 중 마감 시각을 넘기는 경우, 마감 중 실패와 중복 마감을 검증한다. 실패나 중복 실행에서도 Gold가 중복 이전되지 않고 아이템 소유권과 보관 상태가 Gold와 함께 반영되는지 확인한다. 유찰 시 Gold는 변하지 않고 아이템만 반환한다.
+- 시작 직전에는 판매자만 취소할 수 있고 입찰은 거절되는지, 정확히 시작 시각에는 취소가 거절되고 입찰이 가능한지 확인한다. 시작 경계에서 입찰과 취소가 경합하는 경우, 락 대기 중 취소 기한을 넘기는 경우, 취소 후 아이템 반환, 보관 중 재등록과 일반 인벤토리 사용 거절도 검증한다.
+- 같은 아이템에 동시 등록하면 한 건만 성공하는지, 마감 시각이 지났으나 아직 `OPEN`인 경매의 아이템은 재등록할 수 없는지 확인한다. 인벤토리 변경과 마감이 경합할 때 아이템 소유권이 어긋나지 않고, 판매자와 낙찰자가 서로 뒤바뀐 두 경매를 동시에 정산해도 지갑 락을 같은 순서로 획득하는지 검증한다.
