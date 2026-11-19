@@ -39,6 +39,7 @@ class PostgresConnectionTest {
     @Autowired
     private DatabaseClient databaseClient;
 
+    /** R2DBC에서 실제 PostgreSQL로 쿼리를 보내 결과를 확인한다. */
     @Test
     void executesQueryAgainstPostgres() {
         StepVerifier.create(databaseClient.sql("SELECT 1 AS result")
@@ -49,6 +50,7 @@ class PostgresConnectionTest {
                 .verify(Duration.ofSeconds(10));
     }
 
+    /** Flyway가 R2DBC 연결과 같은 DB에 V1을 적용하고 초기 공급량을 생성했는지 확인한다. */
     @Test
     void appliesV1ToTheDatabaseUsedByR2dbc() {
         StepVerifier.create(databaseClient.sql("""
@@ -64,6 +66,7 @@ class PostgresConnectionTest {
                 .verify(Duration.ofSeconds(10));
     }
 
+    /** 중복 OPEN 경매, finalized_at 없는 CLOSED 경매, 다른 회원의 입찰을 참조하는 요청이 거절되는지 확인한다. */
     @Test
     void rejectsDuplicateOpenAuctionsAndInvalidBidReferences() throws SQLException {
         try (var connection = DriverManager.getConnection(
@@ -91,6 +94,7 @@ class PostgresConnectionTest {
         }
     }
 
+    /** 동일한 회원·경매·요청 조합은 중복을 거부하고, 회원이 다르면 같은 요청 UUID를 허용하는지 확인한다. */
     @Test
     void rejectsDuplicateBidRequestForTheSameMemberAndAuction() throws SQLException {
         try (var connection = DriverManager.getConnection(
@@ -114,6 +118,7 @@ class PostgresConnectionTest {
         }
     }
 
+    /** 제약 조건 테스트에 사용할 판매자, 입찰자, 아이템, OPEN 경매를 준비한다. */
     private void insertOpenAuctionFixture(Statement statement) throws SQLException {
         statement.executeUpdate("""
                 INSERT INTO members (display_name, created_at)
@@ -130,6 +135,7 @@ class PostgresConnectionTest {
         assertThat(statement.executeUpdate(INSERT_OPEN_AUCTION)).isEqualTo(1);
     }
 
+    /** 실패한 SQL을 savepoint까지 되돌려 SQLSTATE 확인 후에도 같은 테스트 트랜잭션을 계속 사용한다. */
     private void assertSqlState(Statement statement, String sql, String expected) throws SQLException {
         var connection = statement.getConnection();
         var savepoint = connection.setSavepoint();

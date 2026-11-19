@@ -1,5 +1,10 @@
 package com.example.rpgauction.bidding;
 
+import static com.example.rpgauction.web.AuctionHttp.authenticatedMemberId;
+import static com.example.rpgauction.web.AuctionHttp.fieldError;
+import static com.example.rpgauction.web.AuctionHttp.positiveId;
+import static com.example.rpgauction.web.AuctionHttp.readUuid;
+
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -7,7 +12,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import org.springframework.http.HttpHeaders;
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -24,22 +30,21 @@ import tools.jackson.databind.JsonNode;
 import com.example.rpgauction.bidding.BidResult.Accepted;
 import com.example.rpgauction.bidding.BidResult.Code;
 import com.example.rpgauction.bidding.BidResult.Failure;
+import com.example.rpgauction.web.AuctionHttp;
 
+/** 입찰 요청을 서비스로 전달하고 결과를 HTTP 계약에 맞춰 반환한다. */
 @RestController
+@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 class BidController {
 
     private final BidService service;
 
-    BidController(BidService service) {
-        this.service = service;
-    }
-
+    /** 인증 회원과 경매 경로, JSON 본문을 확인해 입찰 결과를 HTTP 응답으로 변환한다. */
     @PostMapping(path = "/auctions/{auctionId}/bids", consumes = MediaType.APPLICATION_JSON_VALUE)
     Mono<ResponseEntity<?>> placeBid(@PathVariable("auctionId") String auctionId,
             @RequestBody(required = false) Mono<JsonNode> body, ServerWebExchange exchange) {
-        // Authentication supplies a principal whose name is the internal member ID.
-        return exchange.getPrincipal()
-                .flatMap(principal -> Mono.justOrEmpty(positiveId(principal.getName())))
+        // 서버 principal로 입찰자를 식별한다. 유효한 요청 UUID를 다른 필드 오류와 함께 돌려주기 위해 본문을 직접 검사한다.
+        return authenticatedMemberId(exchange)
                 .flatMap(memberId -> body
                         .map(json -> validate(auctionId, json))
                         .defaultIfEmpty(Input.malformed())
@@ -48,6 +53,7 @@ class BidController {
                 .switchIfEmpty(Mono.fromSupplier(() -> ResponseEntity.status(HttpStatus.UNAUTHORIZED).build()));
     }
 
+    /** 검증 오류는 즉시 반환하고, 유효한 요청은 서비스로 전달해 성공 또는 실패 응답을 만든다. */
     private Mono<ResponseEntity<?>> submit(long memberId, Input input) {
         if (!input.errors().isEmpty()) {
             return Mono.just(problem(Code.BID_INVALID_REQUEST, input.requestId(), input.errors()));
@@ -62,6 +68,7 @@ class BidController {
                 });
     }
 
+    /** 경매 ID, 요청 UUID, 정수 Gold를 각각 검사하고 클라이언트가 고칠 필드를 모은다. */
     private static Input validate(String rawAuctionId, JsonNode json) {
         if (!json.isObject()) {
             return Input.malformed();
@@ -76,6 +83,7 @@ class BidController {
             errors.add(fieldError("requestId", "INVALID_UUID"));
         }
         JsonNode amount = json.path("amount");
+        // gold는 필드 검증에 실패하면 서비스로 전달되지 않는 임시값이다.
         long gold = 0;
         if (!amount.isIntegralNumber()) {
             errors.add(fieldError("amount", "INVALID_INTEGER"));
@@ -90,32 +98,7 @@ class BidController {
         return new Input(auctionId, requestId, gold, errors);
     }
 
-    private static Long positiveId(String text) {
-        try {
-            long id = Long.parseLong(text);
-            return id > 0 ? id : null;
-        } catch (NumberFormatException exception) {
-            return null;
-        }
-    }
-
-    private static UUID readUuid(JsonNode node) {
-        if (!node.isString()) {
-            return null;
-        }
-        String text = node.stringValue();
-        try {
-            UUID id = UUID.fromString(text);
-            return id.toString().equalsIgnoreCase(text) ? id : null;
-        } catch (IllegalArgumentException exception) {
-            return null;
-        }
-    }
-
-    private static Map<String, String> fieldError(String field, String code) {
-        return Map.of("field", field, "code", code);
-    }
-
+    /** 입찰 결과 코드를 계약에 정한 HTTP 상태로 매핑해 Problem Details를 만든다. */
     private static ResponseEntity<ProblemDetail> problem(Code code, UUID requestId, List<Map<String, String>> errors) {
         var status = switch (code) {
             case BID_INVALID_REQUEST -> HttpStatus.BAD_REQUEST;
@@ -126,23 +109,10 @@ class BidController {
                  BID_NOT_ABOVE_CURRENT_PRICE, BID_AUCTION_NOT_STARTED, BID_AUCTION_ENDED,
                  BID_AUCTION_CANCELLED, BID_ALREADY_HIGHEST -> HttpStatus.CONFLICT;
         };
-        boolean retryable = status == HttpStatus.SERVICE_UNAVAILABLE;
-        var body = ProblemDetail.forStatusAndDetail(status, detail(code));
-        body.setProperty("code", code.name());
-        body.setProperty("retryable", retryable);
-        if (requestId != null) {
-            body.setProperty("requestId", requestId);
-        }
-        if (status == HttpStatus.BAD_REQUEST) {
-            body.setProperty("errors", errors);
-        }
-        var response = ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON);
-        if (retryable) {
-            response.header(HttpHeaders.RETRY_AFTER, "1");
-        }
-        return response.body(body);
+        return AuctionHttp.problem(status, code.name(), detail(code), requestId, errors);
     }
 
+    /** 오류 코드에 대응하는 클라이언트용 설명을 반환한다. */
     private static String detail(Code code) {
         return switch (code) {
             case BID_INVALID_REQUEST -> "입찰 요청의 입력값을 확인해 주세요.";
@@ -162,12 +132,15 @@ class BidController {
         };
     }
 
+    /** 검증한 값과 발견한 필드 오류를 함께 전달한다. */
     private record Input(Long auctionId, UUID requestId, long amount, List<Map<String, String>> errors) {
+        /** 필드를 특정할 수 없는 잘못된 JSON을 표현한다. */
         static Input malformed() {
             return new Input(null, null, 0, List.of(Map.of("code", "MALFORMED_JSON")));
         }
     }
 
+    /** BIGINT ID를 문자열로 담는 승인된 입찰의 성공 응답이다. */
     private record BidResponse(String bidId, String auctionId, UUID requestId, long amount, Instant acceptedAt) {
     }
 }

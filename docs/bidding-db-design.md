@@ -1,6 +1,6 @@
 # 입찰 ERD 및 DB 쓰기 경로 초안
 
-검토용 초안 · [이슈 #1](https://github.com/JM-Na/rpg-auction/issues/1) · [입찰 요구사항](bidding-requirements.md)
+검토용 초안 · [이슈 #1](https://github.com/JM-Na/rpg-auction/issues/1) · [등록 이슈 #7](https://github.com/JM-Na/rpg-auction/issues/7) · [입찰 요구사항](bidding-requirements.md)
 
 Gold 보존, 입찰 변경의 원자성, 확정 거절의 저장, 멱등성 키 범위는 기존 합의를 따른다. **마감과 정산은 한 트랜잭션**에서 처리하고, **신규 입찰은 필요한 락을 모두 얻은 뒤의 DB 시각**으로 판정한다. **등록 후 5분간 판매자만 취소할 수 있으며**, 입찰 기간은 유예가 끝나는 시점부터 시작한다. 아이템 보관, 회원·지갑 동시 생성, 멱등성 복합 FK, Gold의 타입과 한도, 트랜잭션 격리 수준과 락 기준은 확정 사항이다. 미결정 항목은 아래에 따로 표시한다.
 
@@ -37,6 +37,7 @@ erDiagram
     AUCTIONS {
         bigint id PK "GENERATED ALWAYS AS IDENTITY"
         bigint seller_id FK
+        uuid registration_request_id "unique with seller_id"
         bigint item_id FK
         bigint starting_bid_gold
         string status
@@ -84,7 +85,7 @@ erDiagram
 | `bids` | 성공한 입찰의 이력을 추가한다. `bidder_id`는 `members.id`를 참조하고 금액은 `1 <= amount <= 1000000000`이다. 최고 입찰 참조용 `UNIQUE (auction_id, id)`, 멱등성 결과 참조용 `UNIQUE (auction_id, bidder_id, id)`를 둔다. |
 | `bid_requests` | PK는 `(member_id, auction_id, request_id)`이고 `request_id`는 `UUID`다. `member_id`는 요구사항의 `userId`에 해당한다. 성공 결과의 `(auction_id, member_id, bid_id)`는 `bids(auction_id, bidder_id, id)`를 참조한다. `outcome`은 필수이고, 성공일 때만 `bid_id`가 있도록 `CHECK`하며 NULL이 아닌 `bid_id`에는 유일성을 둔다. 거절은 사유를 기록한다. 같은 키의 다른 금액은 기존 결과를 덮어쓰지 않는다. |
 
-`auctions(item_id) WHERE status = 'OPEN'` 부분 유일 인덱스로 아이템이 두 경매에 동시에 보관되는 것을 DB에서 막는다. 유예 중인 경매와 마감 시각이 지났으나 정산이 커밋되지 않은 경매도 `OPEN`에 포함된다. 보관 상태를 아이템에 따로 저장하지 않는다.
+`auctions(item_id) WHERE status = 'OPEN'` 부분 유일 인덱스로 아이템이 두 경매에 동시에 보관되는 것을 DB에서 막는다. 유예 중인 경매와 마감 시각이 지났으나 정산이 커밋되지 않은 경매도 `OPEN`에 포함된다. 보관 상태를 아이템에 따로 저장하지 않는다. 등록용 `registration_request_id UUID`와 `UNIQUE (seller_id, registration_request_id)`는 후속 Flyway 마이그레이션에 추가한다. 이미 적용된 V1은 유지한다.
 
 ### 추가 테이블을 검토할 조건
 
@@ -108,7 +109,7 @@ erDiagram
 
 ## 입찰 유예와 시간 경계
 
-등록할 때 `listed_at`을 DB 시각으로 기록하고, `starts_at = listed_at + 5분`, `ends_at = starts_at + 선택한 경매 기간`을 저장한다. 예를 들어 14:00에 1시간짜리 경매를 등록하면 14:05에 입찰이 시작하고 15:05에 마감한다.
+등록에 필요한 락을 획득한 뒤 DB 시각을 한 번 읽어 `listed_at`으로 기록한다. 그 시점에 `starts_at = listed_at + 5분`과 `ends_at = starts_at + 선택한 12시간 또는 24시간`을 함께 계산해 저장한다. 예를 들어 10:00에 12시간 경매를 등록하면 10:05에 입찰이 시작하고 22:05에 마감한다.
 
 등록 직후부터 마감 또는 취소까지 저장 상태를 `OPEN`으로 두고, DB 시각과 저장된 시각을 비교해 유예 중과 입찰 중을 구분한다. 입찰 시작을 위해 별도 상태 갱신 작업을 두지 않는다. 아래의 시각은 각 작업에 필요한 락을 획득한 뒤 읽은 DB 시각이다.
 
@@ -249,13 +250,63 @@ JSON 본문에서 `requestId`(UUID)와 `amount`를 받는다. `requestId`는 DB�
 
 신규 입찰은 필요한 락을 모두 얻은 뒤 `clock_timestamp()`를 한 번 읽는다. `OPEN`이고 `starts_at <= 판정 시각 < ends_at`일 때만 입찰할 수 있다. 락 대기 중 마감에 도달하면 거절하며, 기한 전에 판정을 통과했다면 커밋이 기한을 지나도 유효하다. 유예 중에 확정된 거절도 같은 요청 키로 재시도하면 그대로 반환한다. 입찰이 시작된 뒤 다시 입찰하려면 새 요청 키를 사용한다. 이미 닫힌 경매나 동일 키 재요청은 추가 지갑 락 없이 처리할 수 있다. [PostgreSQL 17 날짜·시간 함수](https://www.postgresql.org/docs/17/functions-datetime.html)
 
+## 경매 등록 API와 멱등성
+
+`POST /auctions`의 JSON 본문은 다음 형식이다. `itemId`는 양의 BIGINT를 표현하는 문자열이고, `startingBidGold`는 1~1,000,000,000 사이의 정수다. `durationHours`는 정수 12 또는 24이며 `requestId`는 필수 UUID다. 판매자는 인증 정보에서 식별한다.
+
+```json
+{
+  "itemId": "471",
+  "startingBidGold": 500,
+  "durationHours": 12,
+  "requestId": "97ea9d15-431a-490c-bb16-80528e2e08fe"
+}
+```
+
+등록이 커밋되면 `201 Created`와 `Location: /auctions/72`를 반환한다. `auctionId`와 `itemId`는 JSON 문자열이며 시각은 UTC로 직렬화한다. 경매 상세 조회는 후속 범위다.
+
+```json
+{
+  "auctionId": "72",
+  "itemId": "471",
+  "requestId": "97ea9d15-431a-490c-bb16-80528e2e08fe",
+  "startingBidGold": 500,
+  "status": "OPEN",
+  "listedAt": "2026-11-19T10:00:00Z",
+  "startsAt": "2026-11-19T10:05:00Z",
+  "endsAt": "2026-11-19T22:05:00Z"
+}
+```
+
+오류는 Problem Details(`application/problem+json`) 형식으로 `title`, `status`, `code`, `detail`, `retryable`을 반환한다. 파싱 가능한 유효한 UUID가 있으면 `requestId`를 포함한다. 입력 오류인 `400`에만 `errors` 배열을 담고, 각 항목에 `code`와 식별 가능한 경우 `field`를 둔다.
+
+| 조건 | HTTP | `code` | `retryable` |
+| --- | --- | --- | --- |
+| 잘못된 JSON, 아이템 ID, 시작가, 기간 또는 UUID | `400 Bad Request` | `AUCTION_INVALID_REQUEST` | `false` |
+| 아이템이 없거나 판매자 소유가 아님 | `404 Not Found` | `AUCTION_ITEM_NOT_FOUND` | `false` |
+| 아이템이 이미 `OPEN` 경매에 보관 중 | `409 Conflict` | `AUCTION_ITEM_ALREADY_LISTED` | `false` |
+| 같은 판매자의 확정 키에 다른 등록 내용 | `409 Conflict` | `AUCTION_REQUEST_CONFLICT` | `false` |
+| 락 대기 초과 (`55P03`) | `503 Service Unavailable` | `AUCTION_REGISTRATION_LOCK_TIMEOUT` | `true` |
+| 전체 처리 시간 초과 (PostgreSQL의 `25P04` 포함) | `503 Service Unavailable` | `AUCTION_REGISTRATION_PROCESSING_TIMEOUT` | `true` |
+| 데드락 (`40P01`) | `503 Service Unavailable` | `AUCTION_REGISTRATION_DEADLOCK` | `true` |
+
+`503`은 `Retry-After: 1`을 포함한다. 클라이언트는 1초 뒤 같은 `requestId`와 같은 등록 내용으로 재시도한다. 전체 제한이 커밋과 겹쳤다면 등록이 이미 반영됐을 수 있으며, 이 경우 다음 요청에 기존 성공 응답을 반환한다.
+
+성공한 등록은 경매 행의 `registration_request_id`에 요청 UUID를 저장한다. `(seller_id, registration_request_id)`의 유일성은 상태와 관계없이 적용된다. 입력 검증 후 이 키로 먼저 조회하고 아이템 ID, 시작가, `ends_at - starts_at`에서 구한 기간을 비교한다. 모두 같으면 저장된 등록 데이터로 기존 `201`, 등록 당시 본문, 같은 `Location`을 재생한다. 본문의 `status`는 등록 당시의 `OPEN`이며, 이후 경매 상태나 아이템 소유권이 바뀌어도 같은 응답을 반환한다. 등록 당시의 아이템·시작가·시각과 요청 키를 보존한다. 같은 키로 유효한 등록 내용을 바꾸면 `409 AUCTION_REQUEST_CONFLICT`를 반환하고 기존 결과를 유지한다.
+
+경매와 성공 결과는 같은 행으로 커밋한다. 아이템 락을 기다리는 사이 다른 요청이 같은 키를 확정할 수 있으므로, 락을 얻은 뒤 소유권이나 보관 여부로 거절하기 전에 확정 결과를 별도 SQL로 다시 조회한다. 같은 판매자가 동일 키로 서로 다른 아이템을 동시에 등록하면 판매자별 유일 키가 중복 삽입을 막는다. 경합에서 패한 요청은 새 경매를 남기지 않고 이미 커밋된 경매를 조회해 재생 또는 충돌을 판정한다. 정상 거절과 일시적 실패는 결과를 저장하지 않는다. 성공 기록이 없는 요청은 이후 재요청에서 현재 조건으로 다시 판정한다.
+
+### 경매 등록 처리 제한
+
+락 획득 한 건당 `lock_timeout`을 **2초**로 설정한다. 전체 **5초** 제한은 인증과 입력 검증 후 첫 DB 연결을 기다리는 시점부터 적용하며, 락·쿼리·롤백·커밋을 포함한다. PostgreSQL의 정리 제한과 연결 오류 판정은 [입찰 전체 처리 제한](#입찰-전체-처리-제한과-오류-응답)과 같은 기준을 쓴다. 데드락은 트랜잭션을 롤백하고 서버에서 자동 재시도하지 않는다. 커밋 전에 실패해 롤백되면 경매와 요청 키가 모두 남지 않는다.
+
 ## 등록·마감·취소에서 읽고 쓰는 행
 
 등록 시에는 아이템을 잠근 뒤 소유자가 판매자와 일치하는지, 별도 조회로 `OPEN` 경매가 없는지 확인한다. 취소와 마감도 같은 아이템 행을 잠근 상태에서 경매 상태를 바꾼다. 따라서 인벤토리 변경은 아이템 락을 얻은 뒤 보관 종료나 소유권 변경을 함께 볼 수 있다.
 
 | 경로 | 읽기·락 | 쓰기 |
 | --- | --- | --- |
-| 경매 등록 | 시작가 범위 검증, 판매자 지갑 존재 확인, 아이템 락과 소유권 확인, 별도 SQL로 `OPEN` 경매 없음 확인, DB 등록 시각 조회 | 시작가와 등록·입찰 시작·마감 시각을 담은 `OPEN` 경매를 삽입한다. 아이템 행은 갱신하지 않는다. |
+| 경매 등록 | 입력 검증과 판매자별 멱등성 결과 조회. 신규 요청은 판매자 지갑 존재 확인, 아이템 락, 멱등성 결과 재조회, 소유권 확인, 별도 SQL로 `OPEN` 경매 없음 확인, DB 등록 시각 조회 | 요청 ID와 시작가, 등록·입찰 시작·마감 시각을 담은 `OPEN` 경매 행을 삽입한다. 아이템과 지갑은 갱신하지 않는다. |
 | 마감 시각 도달, 입찰 있음 | 경매 락, `OPEN` 및 DB 시각이 `ends_at` 이상인지 확인, 최고 입찰 조회. 낙찰자·판매자 지갑을 회원 ID 순으로 잠근 뒤 아이템을 잠그고 소유자가 판매자인지 확인 | 낙찰자 예약 Gold에서 낙찰 금액을 빼고 판매자 가용 Gold에 같은 금액을 더한다. 아이템 소유자를 낙찰자로 바꾸고, 최고 입찰 참조를 유지한 채 경매를 `CLOSED`로 바꿔 보관을 해제한다. |
 | 마감 시각 도달, 입찰 없음 | 경매 락, 상태·시각·최고 입찰 없음 확인, 아이템 락과 판매자 소유권 확인 | 경매만 `CLOSED`로 바꾼다. 보관이 해제되어 판매자 인벤토리에서 이용할 수 있고, Gold와 아이템 소유권은 그대로다. |
 | 이미 마감·취소됨 또는 마감 전 | 경매 락, 상태·DB 시각 확인 | 변경 없이 종료한다. |
@@ -286,6 +337,11 @@ JSON 본문에서 `requestId`(UUID)와 `amount`를 받는다. `requestId`는 DB�
 
 V1에는 PK·유일 제약과 아이템당 `OPEN` 하나를 보장하는 부분 유일 인덱스를 포함한다. 마감 대상 조회를 구현할 때 `(ends_at, id) WHERE status = 'OPEN'` 인덱스를 다시 검토한다.
 
+### Flyway 마이그레이션 읽기
+
+- V1의 `auctions_one_open_per_item`은 `OPEN`인 행에만 적용되어, 같은 아이템의 여러 경매 이력을 남길 수 있다. `auctions_current_bid_fk`는 현재 최고 입찰이 같은 경매 소속인지 검증한다. `bid_requests`의 복합 외래 키는 성공 결과가 같은 경매와 입찰자의 입찰을 참조하도록 보장한다.
+- [V2 마이그레이션](../src/main/resources/db/migration/V2__add_auction_registration_request_id.sql)의 `auctions_seller_registration_request_key`는 상태와 관계없이 판매자별 요청 UUID를 유일하게 유지한다. V1에서 이미 생성된 경매에는 등록 요청 키가 없어 새 컬럼이 NULL이다. 등록 API는 새 요청에 UUID를 요구한다.
+
 ## 입찰 재시도와 락 대기 제한
 
 | 항목 | 확정 정책 |
@@ -301,7 +357,7 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 
 인증·기본 입력 검증 뒤 첫 DB 연결을 기다리기 시작하는 시점부터 **전체 5초**를 적용한다. 이 제한은 트랜잭션과 재시도 바깥에서 적용하며, 트랜잭션마다 초기화하지 않는다. DB 연결 대기, 쿼리·락 대기, 롤백, 백오프와 재시도, 커밋을 모두 포함한다. 5초 제한이 먼저 도달하면 남은 재시도 횟수가 있어도 새 시도를 시작하지 않는다.
 
-매 시도에서 요청의 남은 시간을 PostgreSQL 17의 트랜잭션 로컬 `transaction_timeout`에도 적용한다. 응답 제한이 도달한 뒤 실행 중인 SQL이 락을 계속 보유하는 시간을 제한하기 위한 설정이다. PostgreSQL이 먼저 세션을 종료해 `25P04`를 반환한 경우에도 전체 처리 초과로 응답한다. [PostgreSQL 17 트랜잭션 제한](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT)
+매 시도에서 PostgreSQL 17의 트랜잭션 로컬 `transaction_timeout`은 요청의 남은 시간에 50ms를 더해 설정한다. 앱의 응답 제한은 5초이며, DB 제한은 남은 SQL과 락을 정리하는 안전장치다. `25P04`나 요청 시한에 도달한 뒤 발생한 연결 실패(`08006`)는 전체 처리 초과로 응답한다. 시한 전의 `08006`은 연결 실패로 전파한다. [PostgreSQL 17 트랜잭션 제한](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-TRANSACTION-TIMEOUT)
 
 아래 세 응답은 모두 `503 Service Unavailable`, `Content-Type: application/problem+json`, `Retry-After: 1`을 사용한다. [HTTP 503 표준](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4) · [Problem Details 표준](https://www.rfc-editor.org/rfc/rfc9457.html)
 
@@ -328,7 +384,7 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 
 | 우선순위 | 결정할 항목 | 이번 단계의 완료 기준 |
 | --- | --- | --- |
-| 2. 가입·등록 구현 전 | 회원 식별과 경매 기간 | 인증 설계에서 이메일·로그인 ID와 가입 중복을 판별할 키 및 응답을 결정한다. 등록 시 허용할 경매 기간을 정한다. 입찰 상세 조회 `GET`은 후속 작업이다. |
+| 2. 가입·인증 구현 전 | 회원 식별 | 인증 설계에서 이메일·로그인 ID와 가입 중복을 판별할 키 및 응답을 결정한다. |
 | 3. 쓰기 서비스 구현 전 | 락 검증 | 마이그레이션을 적용한 PostgreSQL에서 락 순서와 외래 키의 암묵적 락이 어떻게 상호작용하는지 확인한다. [PostgreSQL 17 제약조건](https://www.postgresql.org/docs/17/ddl-constraints.html) |
 | 4. 마감 기능 공개 전 | 마감 실행과 재처리 | 기한이 지난 경매를 언제 조회하고, 실패한 마감을 어떻게 다시 처리하며, 미정산 경매를 어떻게 확인할지 정한다. 경매 한 건당 하나의 트랜잭션과 중복 정산 방지 규칙을 유지한다. |
 | 5. 이력 정리·회원 탈퇴 도입 전 | 보관 기간과 삭제 규칙 | 입찰 이력과 멱등성 결과의 보관 기간 및 보관 종료 뒤 같은 요청 키를 처리하는 방식을 정한다. 참조 중인 회원·경매·입찰을 삭제하거나 키를 바꾸는 기능은 락 순서와 기존 이력에 미치는 영향을 함께 검토한다. |
@@ -350,3 +406,5 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 - 입찰과 마감의 실행 순서가 바뀌는 경우, 락 대기 중 마감 시각을 넘기는 경우, 마감 중 실패와 중복 마감을 검증한다. 실패나 중복 실행에서도 Gold가 중복 이전되지 않고 아이템 소유권과 보관 상태가 Gold와 함께 반영되는지 확인한다. 유찰 시 Gold는 변하지 않고 아이템만 반환한다.
 - 시작 직전에는 판매자만 취소할 수 있고 입찰은 거절되는지, 정확히 시작 시각에는 취소가 거절되고 입찰이 가능한지 확인한다. 시작 경계에서 입찰과 취소가 경합하는 경우, 락 대기 중 취소 기한을 넘기는 경우, 취소 후 아이템 반환, 보관 중 재등록과 일반 인벤토리 사용 거절도 검증한다.
 - 같은 아이템에 동시 등록하면 한 건만 성공하는지, 마감 시각이 지났으나 아직 `OPEN`인 경매의 아이템은 재등록할 수 없는지 확인한다. 인벤토리 변경과 마감이 경합할 때 아이템 소유권이 어긋나지 않고, 판매자와 낙찰자가 서로 뒤바뀐 두 경매를 동시에 정산해도 지갑 락을 같은 순서로 획득하는지 검증한다.
+- 등록에서는 12·24시간을 각각 입찰 시작 시각부터 보장하는지, 확정 결과가 경매 상태 변경 이후에도 같은 `201`·본문·`Location`으로 재생되는지 확인한다. 동일 판매자가 같은 키로 다른 아이템을 동시에 등록할 때 새 경매는 하나만 남고 다른 요청은 `409`가 되는지 검증한다.
+- 등록 거절 후 성공 결과가 남지 않고, 조건이 바뀌면 같은 요청을 새로 판정하는지 확인한다. 락 대기 2초·전체 처리 5초·데드락의 각 `503` 응답 코드와 `Retry-After: 1`을 검증한다. 데드락에 서버 재시도가 없고, 커밋되지 않은 요청은 같은 키로 재처리할 수 있는지 확인한다.

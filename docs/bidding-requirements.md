@@ -17,9 +17,18 @@
 - 사용 가능 Gold가 700인 사용자가 서로 다른 경매에 500과 400을 동시에 입찰하고 다른 입찰 조건을 모두 충족하면 정확히 하나만 성공한다. 검증에서는 어느 입찰이 성공할지 고정하지 않고 최종 잔액과 예약 Gold를 확인한다.
 
 - 경매 등록 후 5분은 입찰 유예 시간이다. 유예 중에는 입찰할 수 없으며 판매자만 등록을 취소할 수 있다. 입찰 시작 시각에 도달하면 성공한 입찰이 없어도 취소할 수 없다.
-- 경매 기간은 입찰 시작 시각부터 계산한다. 신규 입찰은 필요한 락을 모두 획득한 뒤 읽은 DB 시각이 입찰 시작 시각 이상이고 마감 시각 미만일 때만 허용한다. 락 대기 중 마감 시각에 도달했다면 요청이 먼저 도착했어도 거절한다.
+- 경매 기간은 **12시간 또는 24시간**으로 고정하며 입찰 시작 시각부터 계산한다. 신규 입찰은 필요한 락을 모두 획득한 뒤 읽은 DB 시각이 입찰 시작 시각 이상이고 마감 시각 미만일 때만 허용한다. 락 대기 중 마감 시각에 도달했다면 요청이 먼저 도착했어도 거절한다.
 - 경매 마감은 낙찰 확정, 낙찰자와 판매자 간 Gold 정산, 아이템 이전과 마감 상태 기록을 하나의 PostgreSQL 트랜잭션으로 처리한다. 낙찰자가 없으면 Gold 변경 없이 보관 중인 아이템을 판매자 인벤토리로 돌려준다.
 - 아이템당 `OPEN` 경매는 하나만 허용한다. `OPEN` 경매가 있는 아이템은 경매 전용 보관 상태이며 일반 인벤토리에서 사용하거나 거래·재등록할 수 없다. 유예 중과 마감 시각이 지났으나 정산되지 않은 경우도 포함한다. 유예 중 판매자가 등록을 취소하면 보관을 해제한다.
+
+## 확정된 경매 등록 API 계약
+
+- `POST /auctions`의 JSON 본문에 `itemId`(양의 BIGINT를 표현하는 문자열), `startingBidGold`(1~10억 정수), `durationHours`(12 또는 24), `requestId`(필수 UUID)를 받는다. 판매자 ID는 인증 정보에서 가져온다.
+- 성공 시 `201 Created`, `Location: /auctions/{auctionId}`와 함께 `auctionId`, `itemId`, `requestId`, `startingBidGold`, `status`, `listedAt`, `startsAt`, `endsAt`을 반환한다. ID는 문자열로, 시각은 UTC로 반환하며, 최초 응답의 `status`는 `OPEN`이다.
+- 멱등성 범위는 `(sellerId, requestId)`다. 성공한 등록의 요청 ID를 `auctions.registration_request_id`에 저장하고, `(seller_id, registration_request_id)`를 유일 키로 둔다. 같은 판매자가 같은 아이템·시작가·기간으로 재요청하면 기존 `201`, 동일한 본문과 `Location`을 반환한다. 이미 성공한 키에서 세 값 중 하나라도 바꾸면 `409 AUCTION_REQUEST_CONFLICT`를 반환하고 기존 결과를 보존한다.
+- 잘못된 입력은 `400 AUCTION_INVALID_REQUEST`, 아이템이 없거나 판매자 소유가 아니면 `404 AUCTION_ITEM_NOT_FOUND`, 아이템이 이미 `OPEN` 경매에 보관 중이면 `409 AUCTION_ITEM_ALREADY_LISTED`를 반환한다. 정상 거절은 저장하지 않는다. 성공 기록이 없는 요청을 다시 보내면 재요청 시점의 조건으로 판정한다. 오류는 [등록 API 오류 계약](bidding-db-design.md#경매-등록-api와-멱등성)의 Problem Details 형식을 사용한다.
+- 등록의 락 대기 제한은 획득 한 건당 **2초**이고, 전체 처리 제한은 인증과 입력 검증 뒤 DB 연결 대기부터 커밋까지 **5초**다. 데드락은 롤백하고 서버에서 자동 재시도하지 않는다.
+- 락 대기 초과, 전체 처리 초과, 데드락에는 각각 `AUCTION_REGISTRATION_LOCK_TIMEOUT`, `AUCTION_REGISTRATION_PROCESSING_TIMEOUT`, `AUCTION_REGISTRATION_DEADLOCK`을 반환한다. 세 경우 모두 `503 Service Unavailable`, `retryable: true`, `Retry-After: 1`을 사용한다. 클라이언트는 1초 뒤 같은 요청 ID와 같은 본문으로 재시도한다. 전체 처리 초과 전에 커밋됐다면 재시도는 기존 성공을 재생한다.
 
 ## 확정된 입찰 API 계약
 

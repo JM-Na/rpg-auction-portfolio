@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
 
+# 같은 브랜치나 PR의 최신 실행에 CI 시간을 쓰기 위해 이전 실행을 취소한다.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -33,6 +34,7 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose config --quiet
       - name: Verify Docker engine is available
+        # PostgreSQL 통합 테스트는 Testcontainers가 띄우므로 러너의 Docker 엔진이 필요하다.
         run: docker info --format '{{.ServerVersion}}'
       - name: Build and test
         run: bash ./gradlew --no-daemon build

@@ -6,8 +6,10 @@ services:
       POSTGRES_USER: rpg_auction
       POSTGRES_PASSWORD: rpg_auction
     ports:
+      # 로컬 개발 DB는 호스트의 루프백 인터페이스에만 공개한다.
       - "127.0.0.1:5432:5432"
     healthcheck:
+      # 이중 달러는 컨테이너 셸이 DB 이름과 사용자를 확장하도록 Compose 치환을 막는다.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 2s
       timeout: 3s

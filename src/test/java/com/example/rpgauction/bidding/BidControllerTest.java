@@ -33,6 +33,7 @@ class BidControllerTest {
     private final BidService service = mock(BidService.class);
     private final WebTestClient client = authenticatedClient(new BidController(service), 42);
 
+    /** 입찰 성공 응답에서 BIGINT 정밀도, UTC 승인 시각과 Location을 확인한다. */
     @Test
     void returnsCreatedWithStringIdsUtcTimeAndLocation() {
         long bidId = 9_007_199_254_740_993L;
@@ -55,6 +56,7 @@ class BidControllerTest {
                         """, JsonCompareMode.STRICT);
     }
 
+    /** 입찰 사유별 상태와 Problem Details, 503의 Retry-After를 검증한다. */
     @ParameterizedTest
     @CsvSource({
             "BID_AUCTION_NOT_FOUND, 404",
@@ -85,6 +87,7 @@ class BidControllerTest {
                 .jsonPath("$.errors").doesNotHaveJsonPath();
     }
 
+    /** 숫자 형식과 범위 오류를 거절하면서 올바른 요청 UUID를 보존하는지 확인한다. */
     @ParameterizedTest
     @CsvSource(textBlock = """
             0, OUT_OF_RANGE
@@ -103,6 +106,7 @@ class BidControllerTest {
         verifyNoInteractions(service);
     }
 
+    /** Gold 최솟값과 최댓값을 서비스에 그대로 전달하는지 검사한다. */
     @ParameterizedTest
     @ValueSource(longs = {1, 1_000_000_000L})
     void acceptsAmountAtEachBoundary(long amount) {
@@ -112,6 +116,7 @@ class BidControllerTest {
                 .expectStatus().isCreated();
     }
 
+    /** 잘못된 UUID와 축약 UUID가 오류 응답에서 생략되는지 검사한다. */
     @ParameterizedTest
     @CsvSource({"'not-a-uuid'", "'1-1-1-1-1'"})
     void invalidUuidIsNotEchoed(String uuid) {
@@ -123,6 +128,7 @@ class BidControllerTest {
         verifyNoInteractions(service);
     }
 
+    /** 읽을 수 없는 JSON이 필드명 없는 MALFORMED_JSON 응답으로 변환되는지 확인한다. */
     @ParameterizedTest
     @ValueSource(strings = {"", "{\"amount\":", "[]", "null", "{} {}"})
     void malformedJsonReturnsAFieldlessError(String json) {
@@ -133,6 +139,7 @@ class BidControllerTest {
         verifyNoInteractions(service);
     }
 
+    /** 경매 경로가 유효하지 않아도 본문의 유효한 UUID를 포함해 400을 반환하는지 확인한다. */
     @Test
     void invalidAuctionPathKeepsTheValidRequestIdWithoutCallingTheService() {
         var response = client.post().uri("/auctions/not-an-id/bids")
@@ -144,6 +151,7 @@ class BidControllerTest {
         verifyNoInteractions(service);
     }
 
+    /** 클라이언트가 회원 ID를 보내도 서버 인증을 대체할 수 없는지 확인한다. */
     @Test
     void requestDataCannotAuthenticateTheBidder() {
         var anonymous = WebTestClient.bindToController(new BidController(service)).build();
@@ -154,10 +162,12 @@ class BidControllerTest {
         verifyNoInteractions(service);
     }
 
+    /** 입찰 엔드포인트에 원시 JSON 요청을 보낸다. */
     private WebTestClient.ResponseSpec post(String json) {
         return client.post().uri(PATH).contentType(MediaType.APPLICATION_JSON).bodyValue(json).exchange();
     }
 
+    /** 공통 입찰 오류 필드와 재시도 가능 여부를 검증한다. */
     private static WebTestClient.BodyContentSpec assertProblem(WebTestClient.ResponseSpec response,
             int status, Code code, boolean retryable) {
         return response.expectStatus().isEqualTo(status)
@@ -170,10 +180,12 @@ class BidControllerTest {
                 .jsonPath("$.retryable").isEqualTo(retryable);
     }
 
+    /** 테스트 입찰자의 서버 principal을 제공하는 클라이언트를 만든다. */
     static WebTestClient authenticatedClient(BidController controller, long memberId) {
         Principal principal = () -> Long.toString(memberId);
         return WebTestClient.bindToController(controller)
                 .webFilter((exchange, chain) -> chain.filter(new ServerWebExchangeDecorator(exchange) {
+                    /** 인증된 테스트 입찰자의 principal을 반환한다. */
                     @Override
                     @SuppressWarnings("unchecked")
                     public <T extends Principal> Mono<T> getPrincipal() {
