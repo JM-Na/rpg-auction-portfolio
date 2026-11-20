@@ -5,6 +5,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import jakarta.annotation.PreDestroy;
 import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
@@ -35,6 +36,15 @@ class SignupPasswordHasher {
 
     /** 새 작업은 대기열에 들어간 뒤 1초 안에 시작해야 한다. 결과를 기다리는 시간은 가입 서비스의 전체 시한에 포함된다. */
     Mono<String> hash(String password) {
+        return execute(() -> encoder.encode(password));
+    }
+
+    /** 로그인 검증과 가입 해싱에 같은 CPU·메모리 한도를 적용한다. */
+    Mono<Boolean> matches(String password, String hash) {
+        return execute(() -> encoder.matches(password, hash));
+    }
+
+    private <T> Mono<T> execute(Supplier<T> operation) {
         return Mono.create(sink -> {
             long deadline = System.nanoTime() + MAX_WAIT.toNanos();
             Runnable job = () -> {
@@ -44,7 +54,7 @@ class SignupPasswordHasher {
                     return;
                 }
                 try {
-                    sink.success(encoder.encode(password));
+                    sink.success(operation.get());
                 } catch (RuntimeException error) {
                     sink.error(error);
                 }

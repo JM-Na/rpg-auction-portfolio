@@ -1,0 +1,224 @@
+package com.example.rpgauction.member;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.flyway.autoconfigure.FlywayConnectionDetails;
+import org.springframework.boot.r2dbc.autoconfigure.R2dbcConnectionDetails;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.web.server.session.InMemoryWebSessionStore;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Testcontainers
+class MemberLoginIntegrationTest {
+    private static final String PASSWORD = "correct long password";
+    private static final Duration WAIT = Duration.ofSeconds(10);
+
+    @Container
+    @ServiceConnection(type = {R2dbcConnectionDetails.class, FlywayConnectionDetails.class})
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17");
+
+    @Autowired private DatabaseClient db;
+    @Autowired private InMemoryWebSessionStore sessions;
+    @LocalServerPort private int port;
+
+    @Test
+    void rotatesSessionAndTokenAndRequiresLogoutBeforeSwitchingAccounts() {
+        var anonymous = csrf(null);
+        String firstId = signup(anonymous, "sessionfirst");
+        String secondId = signup(anonymous, "sessionsecond");
+
+        problem(login(anonymous, "sessionfirst", "incorrect password"), 401, "AUTH_INVALID_CREDENTIALS");
+        problem(login(anonymous, "missingmember", PASSWORD), 401, "AUTH_INVALID_CREDENTIALS");
+        assertThat(sessions.getSessions().get(anonymous.cookie()).getMaxIdleTime()).isEqualTo(Duration.ofMinutes(10));
+        String cookie = loginCookie(anonymous, " SESSIONFIRST ", firstId);
+        assertThat(cookie).isNotEqualTo(anonymous.cookie());
+        assertThat(sessions.getSessions()).doesNotContainKey(anonymous.cookie());
+        assertThat(sessions.getSessions().get(cookie).getMaxIdleTime()).isEqualTo(Duration.ofMinutes(30));
+
+        var stale = new Csrf(cookie, anonymous.header(), anonymous.token());
+        problem(post(stale, "/auth/logout").exchange(), 403, "AUTH_CSRF_INVALID");
+        var current = csrf(cookie);
+        problem(post(stale, "/auth/login").exchange(), 403, "AUTH_CSRF_INVALID");
+        problem(login(current, "sessionfirst", PASSWORD), 409, "AUTH_ALREADY_AUTHENTICATED");
+        problem(login(current, "sessionsecond", PASSWORD), 409, "AUTH_ALREADY_AUTHENTICATED");
+        problem(login(current, "sessionfirst", "incorrect password"), 409, "AUTH_ALREADY_AUTHENTICATED");
+        problem(post(current, "/auth/login").contentType(MediaType.TEXT_PLAIN).bodyValue("not JSON").exchange(),
+                409, "AUTH_ALREADY_AUTHENTICATED");
+        assertThat(sessions.getSessions()).containsKey(cookie);
+        post(current, "/auth/logout").exchange().expectStatus().isNoContent()
+                .expectCookie().maxAge("SESSION", Duration.ZERO);
+        assertThat(sessions.getSessions()).doesNotContainKey(cookie);
+        problem(post(current, "/auth/logout").exchange(), 401, "AUTH_REQUIRED");
+
+        var next = csrf(null);
+        assertThat(loginCookie(next, "sessionsecond", secondId)).isNotEqualTo(cookie);
+    }
+
+    @Test
+    void authenticatesAuctionWritesUsingDatabaseMemberIdAndEnforcesExpiry() {
+        var seller = csrf(null);
+        String sellerId = signup(seller, "auctionseller");
+        seller = csrf(loginCookie(seller, "auctionseller", sellerId));
+        var bidder = csrf(null);
+        String bidderId = signup(bidder, "auctionbidder");
+        bidder = csrf(loginCookie(bidder, "auctionbidder", bidderId));
+
+        String cancellable = register(seller, item(Long.parseLong(sellerId)));
+        problem(post(bidder, cancellable + "/cancel").header("X-Member-Id", sellerId).exchange(),
+                403, "AUCTION_CANCEL_FORBIDDEN");
+        post(seller, cancellable + "/cancel").exchange().expectStatus().isOk();
+
+        String open = register(seller, item(Long.parseLong(sellerId)));
+        long auction = Long.parseLong(open.substring("/auctions/".length()));
+        db.sql("""
+                UPDATE auctions SET listed_at = now() - interval '10 minutes',
+                  starts_at = now() - interval '5 minutes', ends_at = now() + interval '1 hour'
+                WHERE id = :id
+                """).bind("id", auction).fetch().rowsUpdated().block(WAIT);
+        post(bidder, open + "/bids").header("X-Member-Id", sellerId).contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("requestId", UUID.randomUUID(), "amount", 500))
+                .exchange().expectStatus().isCreated();
+        assertThat(db.sql("SELECT bidder_id FROM bids WHERE auction_id = :id").bind("id", auction)
+                .map((row, meta) -> row.get(0, Long.class)).one().block(WAIT)).isEqualTo(Long.parseLong(bidderId));
+        client().get().uri(open).exchange().expectStatus().isOk();
+
+        var originalClock = sessions.getClock();
+        try {
+            sessions.setClock(java.time.Clock.fixed(Instant.now().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
+            problem(post(bidder, open + "/bids").contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange(),
+                    401, "AUTH_REQUIRED");
+            problem(post(bidder, "/auth/logout").exchange(), 401, "AUTH_REQUIRED");
+        } finally {
+            sessions.setClock(originalClock);
+        }
+    }
+
+    @Test
+    void concurrentLoginOnOneAnonymousSessionIssuesOnlyOneAuthenticatedCookie() throws Exception {
+        var session = csrf(null);
+        signup(session, "concurrentfirst");
+        signup(session, "concurrentsecond");
+        var first = CompletableFuture.supplyAsync(() ->
+                login(session, "concurrentfirst", PASSWORD).expectBody().returnResult());
+        var second = CompletableFuture.supplyAsync(() ->
+                login(session, "concurrentsecond", PASSWORD).expectBody().returnResult());
+        var results = java.util.List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+        assertThat(results).filteredOn(result -> result.getStatus().value() == 200).hasSize(1)
+                .allSatisfy(result -> assertThat(result.getResponseCookies().getFirst("SESSION")).isNotNull());
+        assertThat(results).filteredOn(result -> result.getStatus().value() != 200).hasSize(1)
+                .allSatisfy(result -> {
+                    assertThat(result.getStatus().value()).isIn(403, 409);
+                    assertThat(result.getResponseCookies().getFirst("SESSION")).isNull();
+                });
+        problem(post(session, "/auth/logout").exchange(), 401, "AUTH_REQUIRED");
+    }
+
+    @Test
+    void appliesValidatedLoginIdRateLimitBeforeCredentialLookup() {
+        var session = csrf(null);
+        problem(post(session, "/auth/login").contentType(MediaType.TEXT_PLAIN).bodyValue("{}").exchange(),
+                415, "AUTH_UNSUPPORTED_MEDIA_TYPE");
+        problem(post(session, "/auth/login").contentType(MediaType.APPLICATION_JSON).bodyValue(" ".repeat(8193))
+                .exchange(), 413, "AUTH_REQUEST_TOO_LARGE");
+        problem(post(session, "/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"loginId\":123}").exchange(), 400, "AUTH_INVALID_REQUEST");
+        for (int count = 0; count < 5; count++) {
+            problem(login(session, " NoSuchMember ", PASSWORD), 401, "AUTH_INVALID_CREDENTIALS");
+        }
+        login(session, "NOSUCHMEMBER", PASSWORD).expectStatus().isEqualTo(429)
+                .expectHeader().valueEquals(HttpHeaders.RETRY_AFTER, "60")
+                .expectBody().jsonPath("$.code").isEqualTo("AUTH_RATE_LIMITED")
+                .jsonPath("$.retryable").isEqualTo(true);
+    }
+
+    private String signup(Csrf session, String loginId) {
+        var result = post(session, "/members").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("loginId", loginId, "password", PASSWORD, "displayName", loginId))
+                .exchange().expectStatus().isCreated().expectBody(MemberBody.class).returnResult();
+        return Objects.requireNonNull(result.getResponseBody()).memberId();
+    }
+
+    private String loginCookie(Csrf session, String loginId, String memberId) {
+        var result = login(session, loginId, PASSWORD).expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().jsonPath("$.memberId").isEqualTo(memberId).returnResult();
+        return Objects.requireNonNull(result.getResponseCookies().getFirst("SESSION")).getValue();
+    }
+
+    private WebTestClient.ResponseSpec login(Csrf session, String id, String password) {
+        return post(session, "/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("loginId", id, "password", password)).exchange();
+    }
+
+    private String register(Csrf session, long itemId) {
+        return Objects.requireNonNull(post(session, "/auctions").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("itemId", Long.toString(itemId), "startingBidGold", 500,
+                        "durationHours", 12, "requestId", UUID.randomUUID()))
+                .exchange().expectStatus().isCreated().expectBody().returnResult()
+                .getResponseHeaders().getFirst(HttpHeaders.LOCATION));
+    }
+
+    private long item(long memberId) {
+        var definition = db.sql("INSERT INTO item_definitions (code, name) VALUES (:code, 'Sword') RETURNING id")
+                .bind("code", UUID.randomUUID().toString()).map((row, meta) -> row.get(0, Long.class)).one().block(WAIT);
+        return db.sql("""
+                INSERT INTO item_instances (item_definition_id, owner_member_id) VALUES (:definition, :owner) RETURNING id
+                """).bind("definition", definition).bind("owner", memberId)
+                .map((row, meta) -> row.get(0, Long.class)).one().block(WAIT);
+    }
+
+    private Csrf csrf(String cookie) {
+        var request = client().get().uri("/auth/csrf");
+        if (cookie != null) {
+            request.cookie("SESSION", cookie);
+        }
+        var response = request.exchange().expectStatus().isOk().expectBody(CsrfBody.class).returnResult();
+        if (cookie == null) {
+            cookie = Objects.requireNonNull(response.getResponseCookies().getFirst("SESSION")).getValue();
+        }
+        var body = Objects.requireNonNull(response.getResponseBody());
+        return new Csrf(cookie, body.headerName(), body.token());
+    }
+
+    private WebTestClient.RequestBodySpec post(Csrf session, String path) {
+        return client().post().uri(path).cookie("SESSION", session.cookie()).header(session.header(), session.token());
+    }
+
+    private WebTestClient client() {
+        return WebTestClient.bindToServer().baseUrl("http://localhost:" + port).responseTimeout(WAIT).build();
+    }
+
+    private static void problem(WebTestClient.ResponseSpec response, int status, String code) {
+        response.expectStatus().isEqualTo(status).expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectBody().jsonPath("$.code").isEqualTo(code);
+    }
+
+    private record Csrf(String cookie, String header, String token) {
+    }
+
+    private record CsrfBody(String headerName, String token) {
+    }
+
+    private record MemberBody(String memberId) {
+    }
+}

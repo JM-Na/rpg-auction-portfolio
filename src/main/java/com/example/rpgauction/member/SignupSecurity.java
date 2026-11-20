@@ -3,6 +3,7 @@ package com.example.rpgauction.member;
 import static org.springframework.security.web.server.util.matcher.ServerWebExchangeMatchers.pathMatchers;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.function.Supplier;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -17,7 +18,6 @@ import org.springframework.security.web.server.csrf.CsrfToken;
 import org.springframework.security.web.server.csrf.ServerCsrfTokenRequestHandler;
 import org.springframework.security.web.server.csrf.WebSessionServerCsrfTokenRepository;
 import org.springframework.security.web.server.csrf.XorServerCsrfTokenRequestAttributeHandler;
-import org.springframework.security.web.server.util.matcher.OrServerWebExchangeMatcher;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.session.DefaultWebSessionManager;
 import org.springframework.web.server.session.InMemoryWebSessionStore;
@@ -25,23 +25,45 @@ import org.springframework.web.server.session.WebSessionIdResolver;
 import reactor.core.publisher.Mono;
 
 /**
- * 가입에 필요한 익명 CSRF 세션과 두 HTTP 진입점의 보안 필터를 구성한다.
- * 회원 가입 단계에서는 경매 경로가 기존 처리 흐름을 사용하도록 이 체인의 적용 범위를 분리한다.
+ * 공개 읽기와 인증 진입점을 허용하고, 경매 쓰기와 로그아웃에는 인증과 CSRF를 요구한다.
  */
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.REACTIVE)
 @EnableWebFluxSecurity
 class SignupSecurity {
 
-    /** 토큰 조회는 익명으로 허용하고, 가입 POST의 CSRF 검사는 본문을 읽는 컨트롤러보다 먼저 수행한다. */
+    static final String CSRF_ATTRIBUTE = WebSessionServerCsrfTokenRepository.class.getName() + ".CSRF_TOKEN";
+    static final String ISSUE_SESSION_COOKIE = SignupSecurity.class.getName() + ".ISSUE_SESSION_COOKIE";
+    static final String EXPIRE_SESSION_COOKIE = SignupSecurity.class.getName() + ".EXPIRE_SESSION_COOKIE";
+
     @Bean
-    SecurityWebFilterChain signupSecurityChain(ServerHttpSecurity http, InMemoryWebSessionStore signupSessionStore) {
-        return http.securityMatcher(new OrServerWebExchangeMatcher(
-                        pathMatchers(HttpMethod.GET, "/auth/csrf"), pathMatchers(HttpMethod.POST, "/members")))
-                .authorizeExchange(rules -> rules.anyExchange().permitAll())
+    MemberSessions memberSessions(WebSessionIdResolver resolver) {
+        return new MemberSessions(resolver);
+    }
+
+    /** CSRF 필터에서 거절하더라도 보호 경로의 미인증 요청에는 401을 우선한다. */
+    @Bean
+    SecurityWebFilterChain securityChain(ServerHttpSecurity http, InMemoryWebSessionStore signupSessionStore,
+            MemberSessions sessions) {
+        var protectedWrites = pathMatchers(HttpMethod.POST, "/auth/logout", "/auctions",
+                "/auctions/{auctionId}/bids", "/auctions/{auctionId}/cancel");
+        return http.securityContextRepository(sessions)
+                .authorizeExchange(rules -> rules
+                        .pathMatchers(HttpMethod.GET, "/auth/csrf", "/auctions", "/auctions/{auctionId}").permitAll()
+                        .pathMatchers(HttpMethod.HEAD, "/auth/csrf").permitAll()
+                        .pathMatchers(HttpMethod.POST, "/members", "/auth/login").permitAll()
+                        .matchers(protectedWrites).authenticated()
+                        .anyExchange().denyAll())
                 .csrf(csrf -> csrf.csrfTokenRepository(new SignupCsrfRepository(signupSessionStore))
                         .csrfTokenRequestHandler(new HeaderCsrfHandler())
-                        .accessDeniedHandler((exchange, denied) -> SignupProblem.AUTH_CSRF_INVALID.write(exchange)))
+                        .accessDeniedHandler((exchange, denied) -> protectedWrites.matches(exchange)
+                                .flatMap(match -> match.isMatch()
+                                        ? sessions.load(exchange).hasElement().flatMap(authenticated ->
+                                                (authenticated ? SignupProblem.AUTH_CSRF_INVALID
+                                                        : SignupProblem.AUTH_REQUIRED).write(exchange))
+                                        : SignupProblem.AUTH_CSRF_INVALID.write(exchange))))
+                .exceptionHandling(errors -> errors.authenticationEntryPoint(
+                        (exchange, failure) -> SignupProblem.AUTH_REQUIRED.write(exchange)))
                 .formLogin(ServerHttpSecurity.FormLoginSpec::disable)
                 .httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
                 .logout(ServerHttpSecurity.LogoutSpec::disable)
@@ -64,17 +86,37 @@ class SignupSecurity {
             WebSessionIdResolver sessionIdResolver) {
         var manager = new DefaultWebSessionManager();
         manager.setSessionStore(signupSessionStore);
-        manager.setSessionIdResolver(sessionIdResolver);
+        manager.setSessionIdResolver(new WebSessionIdResolver() {
+            @Override
+            public List<String> resolveSessionIds(ServerWebExchange exchange) {
+                return sessionIdResolver.resolveSessionIds(exchange);
+            }
+
+            @Override
+            public void setSessionId(ServerWebExchange exchange, String id) {
+                // 옛 쿠키로 동시에 들어온 요청의 응답에 새 인증 쿠키를 담지 않는다.
+                if (Boolean.TRUE.equals(exchange.getAttribute(ISSUE_SESSION_COOKIE))) {
+                    sessionIdResolver.setSessionId(exchange, id);
+                }
+            }
+
+            @Override
+            public void expireSession(ServerWebExchange exchange) {
+                // 이전 쿠키를 가진 요청의 늦은 오류 응답이 새 로그인 쿠키를 지우지 않게 한다.
+                if (Boolean.TRUE.equals(exchange.getAttribute(EXPIRE_SESSION_COOKIE))) {
+                    sessionIdResolver.expireSession(exchange);
+                }
+            }
+        });
         return manager;
     }
 
     private static final class SignupCsrfRepository extends WebSessionServerCsrfTokenRepository {
-        private static final String ATTRIBUTE = WebSessionServerCsrfTokenRepository.class.getName() + ".CSRF_TOKEN";
         private final InMemoryWebSessionStore store;
 
         SignupCsrfRepository(InMemoryWebSessionStore store) {
             this.store = store;
-            setSessionAttributeName(ATTRIBUTE);
+            setSessionAttributeName(CSRF_ATTRIBUTE);
         }
 
         @Override
@@ -87,14 +129,18 @@ class SignupSecurity {
                 // 여러 GET이 동시에 새 세션을 만들 때도 용량 확인과 저장은 한 요청씩 수행한다.
                 synchronized (store) {
                     var sessions = store.getSessions();
-                    if (!sessions.containsKey(session.getId()) && sessions.size() >= store.getMaxSessions()) {
+                    boolean newSession = !sessions.containsKey(session.getId());
+                    if (newSession && sessions.size() >= store.getMaxSessions()) {
                         store.removeExpiredSessions();
                         if (sessions.size() >= store.getMaxSessions()) {
                             return Mono.error(new SessionCapacity());
                         }
                     }
-                    // 익명 상태에서는 세션 ID를 교체할 필요가 없다. 로그인 시의 ID 교체는 후속 작업에서 처리한다.
-                    session.getAttributes().put(ATTRIBUTE, token);
+                    // 토큰 조회는 같은 세션을 유지한다. 세션 ID 교체는 인증이 성공했을 때만 수행한다.
+                    session.getAttributes().put(CSRF_ATTRIBUTE, token);
+                    if (newSession && !MemberSessions.hasAuthenticationState(session)) {
+                        exchange.getAttributes().put(ISSUE_SESSION_COOKIE, true);
+                    }
                     return session.save();
                 }
             });

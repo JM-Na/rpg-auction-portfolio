@@ -27,7 +27,17 @@ enum SignupProblem {
     MEMBER_SIGNUP_BUSY("가입 요청이 많습니다. 잠시 뒤 다시 시도해 주세요.", 1),
     MEMBER_SIGNUP_TEMPORARILY_UNAVAILABLE("가입이 완료되지 않았습니다. 잠시 뒤 다시 시도해 주세요.", 1),
     MEMBER_SIGNUP_OUTCOME_UNKNOWN(HttpStatus.SERVICE_UNAVAILABLE, "가입이 완료됐는지 확인할 수 없습니다."),
-    MEMBER_SIGNUP_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "가입을 처리할 수 없습니다.");
+    MEMBER_SIGNUP_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "가입을 처리할 수 없습니다."),
+    AUTH_INVALID_REQUEST(HttpStatus.BAD_REQUEST, "로그인 입력을 확인해 주세요."),
+    AUTH_INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "로그인 ID 또는 비밀번호를 확인해 주세요."),
+    AUTH_REQUIRED(HttpStatus.UNAUTHORIZED, "로그인이 필요합니다."),
+    AUTH_ALREADY_AUTHENTICATED(HttpStatus.CONFLICT, "이미 로그인되어 있습니다."),
+    AUTH_REQUEST_TOO_LARGE(HttpStatus.valueOf(413), "로그인 요청 본문이 너무 큽니다."),
+    AUTH_UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UTF-8 JSON 본문을 보내 주세요."),
+    AUTH_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "잠시 뒤 다시 시도해 주세요.", 60),
+    AUTH_TEMPORARILY_UNAVAILABLE("현재 로그인을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", 1),
+    AUTH_LOGIN_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "로그인 처리 결과를 확인할 수 없습니다."),
+    AUTH_LOGOUT_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "로그아웃 처리 결과를 확인할 수 없습니다.");
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 

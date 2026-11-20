@@ -46,7 +46,7 @@ import tools.jackson.databind.json.JsonMapper;
 class SignupController {
 
     private static final Logger log = LoggerFactory.getLogger(SignupController.class);
-    private static final int BODY_LIMIT = 8 * 1024;
+    static final int BODY_LIMIT = 8 * 1024;
     private static final Set<String> FIELDS = Set.of("loginId", "password", "displayName");
     private static final Pattern LOGIN_CHARS = Pattern.compile("[A-Za-z0-9_]*");
     private static final Pattern EDGE_ASCII_SPACE = Pattern.compile("^[\\x09-\\x0d ]+|[\\x09-\\x0d ]+$");
@@ -79,24 +79,28 @@ class SignupController {
         } catch (InvalidMediaTypeException error) {
             return Mono.just(SignupProblem.MEMBER_UNSUPPORTED_MEDIA_TYPE.response());
         }
-        // Content-Length가 없어도 스트림에서 받은 실제 크기를 제한한다.
-        return DataBufferUtils.join(exchange.getRequest().getBody(), BODY_LIMIT)
-                .map(buffer -> {
-                    try {
-                        byte[] bytes = new byte[buffer.readableByteCount()];
-                        buffer.read(bytes);
-                        return parse(bytes);
-                    } finally {
-                        DataBufferUtils.release(buffer);
-                    }
-                })
+        return readBody(exchange).map(SignupController::parse)
                 .defaultIfEmpty(Input.malformed())
                 .flatMap(this::submit)
                 .onErrorResume(DataBufferLimitException.class,
                         error -> Mono.just(SignupProblem.MEMBER_REQUEST_TOO_LARGE.response()));
     }
 
-    private static boolean validContentType(MediaType type) {
+    /** Content-Length가 없어도 스트림에서 받은 실제 크기를 제한한다. */
+    static Mono<byte[]> readBody(ServerWebExchange exchange) {
+        return DataBufferUtils.join(exchange.getRequest().getBody(), BODY_LIMIT)
+                .map(buffer -> {
+                    try {
+                        byte[] bytes = new byte[buffer.readableByteCount()];
+                        buffer.read(bytes);
+                        return bytes;
+                    } finally {
+                        DataBufferUtils.release(buffer);
+                    }
+                });
+    }
+
+    static boolean validContentType(MediaType type) {
         if (type == null || !"application".equalsIgnoreCase(type.getType())
                 || !"json".equalsIgnoreCase(type.getSubtype())) {
             return false;
@@ -124,13 +128,8 @@ class SignupController {
 
     /** UTF-8 JSON 객체 하나를 읽는다. JSON 구조가 유효할 때 필드별 첫 오류를 모아 한 번에 반환한다. */
     private static Input parse(byte[] bytes) {
-        JsonNode root;
-        try {
-            root = JSON.readTree(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString());
-        } catch (CharacterCodingException | JacksonException error) {
-            return Input.malformed();
-        }
-        if (root == null || !root.isObject()) {
+        JsonNode root = readObject(bytes);
+        if (root == null) {
             return Input.malformed();
         }
         var errors = new ArrayList<Map<String, String>>();
@@ -142,7 +141,18 @@ class SignupController {
         return new Input(loginId.toLowerCase(Locale.ROOT), password, displayName, errors);
     }
 
-    private static String validate(JsonNode root, String field, int min, int max,
+    /** 가입과 로그인 모두 같은 UTF-8 및 JSON 객체 규칙을 적용한다. */
+    static JsonNode readObject(byte[] bytes) {
+        JsonNode root;
+        try {
+            root = JSON.readTree(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString());
+        } catch (CharacterCodingException | JacksonException error) {
+            return null;
+        }
+        return root != null && root.isObject() ? root : null;
+    }
+
+    static String validate(JsonNode root, String field, int min, int max,
             List<Map<String, String>> errors) {
         JsonNode node = root.path(field);
         if (node.isMissingNode() || node.isNull()) {

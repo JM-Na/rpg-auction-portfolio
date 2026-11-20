@@ -230,16 +230,16 @@ class MemberSignupIntegrationTest {
     }
 
     @Test
-    void signupSecurityLeavesExistingAuctionRoutesUnchanged() {
+    void publicAuctionReadsRemainAvailableAndWritesRequireAuthentication() {
         client.get().uri("/auctions").exchange().expectStatus().isOk().expectBody()
                 .jsonPath("$.items").isArray();
         client.get().uri("/auctions/999").exchange().expectStatus().isNotFound().expectBody()
                 .jsonPath("$.code").isEqualTo("AUCTION_NOT_FOUND");
-        client.post().uri("/auctions").contentType(MediaType.APPLICATION_JSON).bodyValue("{}")
-                .exchange().expectStatus().isUnauthorized().expectBody().isEmpty();
-        client.post().uri("/auctions/1/bids").contentType(MediaType.APPLICATION_JSON).bodyValue("{}")
-                .exchange().expectStatus().isUnauthorized().expectBody().isEmpty();
-        client.post().uri("/auctions/1/cancel").exchange().expectStatus().isUnauthorized().expectBody().isEmpty();
+        problem(client.post().uri("/auctions").contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange(),
+                401, "AUTH_REQUIRED");
+        problem(client.post().uri("/auctions/1/bids").contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange(),
+                401, "AUTH_REQUIRED");
+        problem(client.post().uri("/auctions/1/cancel").exchange(), 401, "AUTH_REQUIRED");
     }
 
     private Csrf csrf() {
