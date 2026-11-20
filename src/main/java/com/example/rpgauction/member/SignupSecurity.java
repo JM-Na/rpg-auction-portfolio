@@ -50,6 +50,7 @@ class SignupSecurity {
         return http.securityContextRepository(sessions)
                 .authorizeExchange(rules -> rules
                         .pathMatchers(HttpMethod.GET, "/auth/csrf", "/auctions", "/auctions/{auctionId}").permitAll()
+                        .pathMatchers(HttpMethod.GET, "/me/items").authenticated()
                         .pathMatchers(HttpMethod.HEAD, "/auth/csrf").permitAll()
                         .pathMatchers(HttpMethod.POST, "/members", "/auth/login").permitAll()
                         .matchers(protectedWrites).authenticated()

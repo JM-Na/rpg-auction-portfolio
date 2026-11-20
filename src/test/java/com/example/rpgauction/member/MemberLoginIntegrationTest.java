@@ -2,15 +2,19 @@ package com.example.rpgauction.member;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import com.example.rpgauction.auction.AuctionSettlementService;
+import com.example.rpgauction.auction.SettlementResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.flyway.autoconfigure.FlywayConnectionDetails;
@@ -38,6 +42,7 @@ class MemberLoginIntegrationTest {
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17");
 
     @Autowired private DatabaseClient db;
+    @Autowired private AuctionSettlementService settlement;
     @Autowired private InMemoryWebSessionStore sessions;
     @LocalServerPort private int port;
 
@@ -149,6 +154,152 @@ class MemberLoginIntegrationTest {
                 .expectHeader().valueEquals(HttpHeaders.RETRY_AFTER, "60")
                 .expectBody().jsonPath("$.code").isEqualTo("AUTH_RATE_LIMITED")
                 .jsonPath("$.retryable").isEqualTo(true);
+    }
+
+    @Test
+    void inventoryScopesEveryPageToTheSessionMemberAndSortsNumericIds() {
+        var first = inventoryMember("inventoryfirst");
+        var second = inventoryMember("inventorysecond");
+        inventory(first.session(), "/me/items").expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().json("{\"items\":[],\"nextCursor\":null}");
+
+        long definition = db.sql("INSERT INTO item_definitions (code, name) VALUES ('TEST_INVENTORY', 'Iron Sword') RETURNING id")
+                .map((row, meta) -> row.get(0, Long.class)).one().block(WAIT);
+        db.sql("""
+                INSERT INTO item_instances (id, item_definition_id, owner_member_id) OVERRIDING SYSTEM VALUE
+                VALUES (9000, :definition, :first), (10000, :definition, :first), (9500, :definition, :second)
+                """).bind("definition", definition).bind("first", first.id()).bind("second", second.id())
+                .fetch().rowsUpdated().block(WAIT);
+
+        var page = client().get().uri("/me/items?limit=01").cookie("SESSION", first.session().cookie())
+                .header("X-Member-Id", Long.toString(second.id())).exchange().expectStatus().isOk()
+                .expectBody(InventoryPage.class).returnResult().getResponseBody();
+        assertThat(page.items()).containsExactly(new InventoryItem("9000", "TEST_INVENTORY", "Iron Sword",
+                "AVAILABLE", null));
+        assertThat(page.nextCursor()).isEqualTo(cursor("1|me-items|9000"));
+        inventory(first.session(), "/me/items?cursor=" + page.nextCursor()).expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1).jsonPath("$.items[0].itemId").isEqualTo("10000")
+                .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
+        inventory(second.session(), "/me/items?cursor=" + page.nextCursor()).expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1).jsonPath("$.items[0].itemId").isEqualTo("9500");
+    }
+
+    @Test
+    void inventoryValidatesPageInputsOnlyAfterAuthentication() {
+        problem(client().get().uri("/me/items?limit=broken").header("X-Member-Id", "1").exchange(),
+                401, "AUTH_REQUIRED");
+        var session = inventoryMember("inventoryvalidate").session();
+        inventoryError(session, "/me/items?limit=", "limit", "INVALID_INTEGER");
+        inventoryError(session, "/me/items?limit=101", "limit", "OUT_OF_RANGE");
+        inventoryError(session, "/me/items?limit=1&limit=2", "limit", "DUPLICATE_PARAMETER");
+        inventoryError(session, "/me/items?ownerId=1", "ownerId", "UNKNOWN_PARAMETER");
+        inventoryError(session, "/me/items?cursor=", "cursor", "INVALID_CURSOR");
+        inventoryError(session, "/me/items?cursor=" + cursor("1|BIDDING|2026-11-20T01:00:00Z|1"),
+                "cursor", "INVALID_CURSOR");
+        inventoryError(session, "/me/items?cursor=" + cursor("1|me-items|9223372036854775808"),
+                "cursor", "INVALID_CURSOR");
+        inventoryError(session, "/me/items?cursor=" + cursor("1|me-items|01"), "cursor", "INVALID_CURSOR");
+        inventory(session, "/me/items?limit=100&cursor=" + cursor("1|me-items|9223372036854775807"))
+                .expectStatus().isOk().expectBody().json("{\"items\":[],\"nextCursor\":null}");
+        var clock = sessions.getClock();
+        try {
+            sessions.setClock(java.time.Clock.fixed(Instant.now().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
+            problem(inventory(session, "/me/items?limit=broken"), 401, "AUTH_REQUIRED");
+        } finally {
+            sessions.setClock(clock);
+        }
+    }
+
+    @Test
+    void inventoryTracksHoldingAndOwnershipThroughCancellationAndSettlement() {
+        var seller = inventoryMember("inventoryseller");
+        var buyer = inventoryMember("inventorybuyer");
+        long item = item(seller.id());
+
+        String cancelled = register(seller.session(), item);
+        assertHolding(seller.session(), item, cancelled);
+        post(seller.session(), cancelled + "/cancel").exchange().expectStatus().isOk();
+        assertAvailable(seller.session(), item);
+
+        String unsold = register(seller.session(), item);
+        setAuctionTime(unsold, true);
+        assertHolding(seller.session(), item, unsold);
+        assertThat(settlement.settle(auctionId(unsold)).block(WAIT)).isInstanceOf(SettlementResult.Unsold.class);
+        assertAvailable(seller.session(), item);
+
+        String sold = register(seller.session(), item);
+        setAuctionTime(sold, false);
+        assertHolding(seller.session(), item, sold);
+        post(buyer.session(), sold + "/bids").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("requestId", UUID.randomUUID(), "amount", 500))
+                .exchange().expectStatus().isCreated();
+        setAuctionTime(sold, true);
+        assertHolding(seller.session(), item, sold);
+        assertThat(settlement.settle(auctionId(sold)).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
+        inventory(seller.session(), "/me/items").expectStatus().isOk()
+                .expectBody().json("{\"items\":[],\"nextCursor\":null}");
+        assertAvailable(buyer.session(), item);
+    }
+
+    private InventoryMember inventoryMember(String loginId) {
+        var anonymous = csrf(null);
+        String id = signup(anonymous, loginId);
+        return new InventoryMember(Long.parseLong(id), csrf(loginCookie(anonymous, loginId, id)));
+    }
+
+    private WebTestClient.ResponseSpec inventory(Csrf session, String uri) {
+        return client().get().uri(uri).cookie("SESSION", session.cookie()).exchange();
+    }
+
+    private void inventoryError(Csrf session, String uri, String field, String reason) {
+        inventory(session, uri).expectStatus().isBadRequest().expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store").expectBody()
+                .jsonPath("$.code").isEqualTo("INVENTORY_QUERY_INVALID_REQUEST")
+                .jsonPath("$.errors[0].field").isEqualTo(field).jsonPath("$.errors[0].code").isEqualTo(reason);
+    }
+
+    private static String cursor(String payload) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void setAuctionTime(String location, boolean ended) {
+        db.sql("""
+                UPDATE auctions SET listed_at = now() - interval '10 minutes',
+                  starts_at = now() - interval '5 minutes', ends_at = now() + :offset * interval '1 minute'
+                WHERE id = :id
+                """).bind("offset", ended ? -1 : 60).bind("id", auctionId(location)).fetch().rowsUpdated().block(WAIT);
+    }
+
+    private static long auctionId(String location) {
+        return Long.parseLong(location.substring("/auctions/".length()));
+    }
+
+    private void assertHolding(Csrf session, long item, String auction) {
+        inventory(session, "/me/items").expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0].itemId").isEqualTo(Long.toString(item))
+                .jsonPath("$.items[0].status").isEqualTo("AUCTION_HELD")
+                .jsonPath("$.items[0].holdingAuctionId").isEqualTo(Long.toString(auctionId(auction)));
+    }
+
+    private void assertAvailable(Csrf session, long item) {
+        var page = inventory(session, "/me/items").expectStatus().isOk()
+                .expectBody(InventoryPage.class).returnResult().getResponseBody();
+        assertThat(page.items()).singleElement().satisfies(row -> {
+            assertThat(row.itemId()).isEqualTo(Long.toString(item));
+            assertThat(row.status()).isEqualTo("AVAILABLE");
+            assertThat(row.holdingAuctionId()).isNull();
+        });
+    }
+
+    private record InventoryMember(long id, Csrf session) {
+    }
+
+    private record InventoryPage(java.util.List<InventoryItem> items, String nextCursor) {
+    }
+
+    private record InventoryItem(String itemId, String itemCode, String itemName, String status, String holdingAuctionId) {
     }
 
     private String signup(Csrf session, String loginId) {
