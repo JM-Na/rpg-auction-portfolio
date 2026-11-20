@@ -1,0 +1,188 @@
+# 회원 가입·인증 API 설계 초안
+
+회원은 가입 후 로그인하고, 인증된 세션으로 경매를 등록·입찰·취소할 수 있다. 초기 인증은 **Spring Security WebFlux의 서버 세션과 쿠키**로 확정한다. 첫 배포는 단일 애플리케이션과 PostgreSQL, 동일 출처 웹 클라이언트, 제한된 가입 환경을 가정한다. 세부 HTTP 계약과 저장 구조는 구현 전에 검토한다.
+
+## 1. 로그인 식별자
+
+| 선택지 | 장점 | 비용과 제약 |
+| --- | --- | --- |
+| 로그인 ID와 표시 이름 분리 | 메일 발송 없이 가입할 수 있고, 표시 이름을 바꿔도 로그인에 영향이 없다. | 소유권이 검증된 복구 채널이 없다. |
+| 이메일 | 사용자가 기억하기 쉽고 소유권 확인 후 계정 복구에 활용할 수 있다. | 소유권 검증과 메일 발송·재시도 정책이 필요하다. |
+| 표시 이름 | 입력할 필드가 줄어든다. | 표시 이름을 고유하게 유지해야 하고 공개 이름과 로그인 식별자가 결합된다. |
+
+**별도 `loginId`를 사용한다.** 가입과 로그인에서 공통으로 양끝 ASCII 공백을 제거하고, 4~32자의 ASCII 영문·숫자·밑줄만 허용한 뒤 소문자로 저장·비교한다. `Player_01`과 `player_01`은 같은 계정 키다. 표시 이름의 중복은 허용한다. 경매와 지갑에서 참조하는 회원의 내부 식별자는 기존 `members.id`다.
+
+회원당 최대 한 행을 갖는 `member_credentials`를 제안한다. 기존 회원은 자격 증명 없이도 경매·지갑에서 계속 참조할 수 있다. `members`에 직접 컬럼을 추가하면 조인이 줄지만 기존 행의 자격 증명을 채우거나 로그인 컬럼을 nullable로 두는 정책이 필요하다. [#15 저장 구조](#자격-증명-저장-구조)
+
+## 2. 중복 가입 응답
+
+| 선택지 | 장점 | 비용과 제약 |
+| --- | --- | --- |
+| `409 MEMBER_LOGIN_ID_TAKEN` | 사용자가 새 로그인 ID를 바로 선택할 수 있다. 기존 Problem Details 계약과 일관된다. | 가입 성공과 응답이 달라 계정 존재가 드러난다. |
+| 신규·중복 모두 동일한 접수 응답 | HTTP 상태와 본문에서 계정 존재를 직접 노출하는 일을 줄인다. | 신규 사용자에게 다음 행동을 알려줄 별도 확인 채널이나 가입 흐름이 필요하다. 처리 시간 차이도 별도로 관리해야 한다. |
+
+**제한된 첫 배포에서 중복 가입은 `409 MEMBER_LOGIN_ID_TAKEN`으로 확정한다.** 응답은 `application/problem+json`, `retryable: false`로 반환한다. 동일 요청의 재전송도 중복으로 처리하고 기존 계정 정보나 인증 세션을 반환하지 않는다. 공개 가입으로 전환할 때는 계정 존재 노출을 제품 정책으로 재검토한다. 로그인 실패는 가입 정책과 별개로, 계정이 없는 경우와 비밀번호가 맞지 않는 경우 모두 같은 `401 AUTH_INVALID_CREDENTIALS`를 반환한다. [OWASP 인증 지침](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)
+
+중복 판정은 정규화된 `login_id`의 PostgreSQL 유일 제약으로 확정한다. 동시 가입에서 한 요청만 커밋할 수 있고, 해당 제약 충돌만 롤백 후 `409`로 변환한다. 회원·자격 증명·지갑 생성과 가입 보너스 반영은 한 트랜잭션으로 처리한다. 한도가 충분하면 가용 1,000 Gold, 남은 한도가 1,000 미만이면 0 Gold로 지갑을 만든다. [기존 가입 보너스 정책](bidding-db-design.md#회원-가입과-gold-발행-쓰기-경로)
+
+## 3. 인증된 요청의 회원 ID
+
+### JWT 재검토 조건
+
+초기에는 서버 세션으로 로그아웃을 즉시 반영하고, 브라우저의 쓰기 요청에는 CSRF 검사를 적용한다. 다음 요구가 생길 때 JWT를 재검토한다.
+
+- 외부 인증 제공자가 발급한 액세스 토큰을 경매 API에서 직접 검증해야 한다.
+- 여러 API가 같은 발급자의 토큰을 공유 세션 조회 없이 각자 검증해야 한다.
+- 네이티브 앱이나 외부 API 클라이언트에 Bearer 액세스 토큰과 별도의 수명 정책을 제공해야 한다. 이 경우 불투명 Bearer 토큰도 함께 비교한다.
+
+웹 애플리케이션 인스턴스를 늘리는 것이 유일한 요구라면 공유 세션 저장소도 비교한다. JWT 채택을 검토할 때는 발급 주체, 서명 키 교체, 발급자·대상 API·만료 검증, 갱신과 폐기 정책을 함께 결정한다. 검증된 외부 주체는 내부 `members.id`에 매핑해 기존 Principal 계약을 유지한다. [Spring Security WebFlux JWT 검증](https://docs.spring.io/spring-security/reference/reactive/oauth2/resource-server/jwt.html)
+
+### 서버 세션과 Principal
+
+1. `POST /auth/login`은 JSON 자격 증명을 받아 `ReactiveAuthenticationManager`에 넘긴다. 인증 관리자는 R2DBC로 사용자를 조회하고, 비밀번호 검증이 성공하면 내부 `members.id`를 가진 인증 객체를 만든다. 세션에 저장할 객체에는 필요한 회원 정보와 권한만 담고 비밀번호와 해시는 제거한다.
+2. 로그인 필터와 보안 체인에 같은 `WebSessionServerSecurityContextRepository`를 명시한다. 저장 완료 후에만 성공 응답을 보낸다. 이 저장소가 인증 컨텍스트를 세션에 저장하고 세션 ID를 교체한다. [AuthenticationWebFilter](https://docs.spring.io/spring-security/site/docs/current/api/org/springframework/security/web/server/authentication/AuthenticationWebFilter.html) · [WebSessionServerSecurityContextRepository](https://docs.spring.io/spring-security/reference/7.0/api/java/org/springframework/security/web/server/context/WebSessionServerSecurityContextRepository.html)
+3. 이후 요청에서 Spring Security는 쿠키의 불투명 세션 ID로 인증 컨텍스트를 복원한다. `Authentication#getName()`과 `ServerWebExchange.getPrincipal()`의 `getName()`은 내부 회원 ID의 양의 BIGINT 십진 문자열을 반환하도록 구성한다. 기존 `AuctionHttp.authenticatedMemberId`가 이 값을 읽는다. 클라이언트가 헤더·본문·쿼리로 제출한 회원 ID는 무시한다. 판매자 본인 여부와 입찰 자격은 기존 경매 서비스가 판정한다.
+4. 초기 저장소는 단일 인스턴스의 메모리 `WebSession`을 제안한다. **세션 유휴 만료는 30분으로 확정한다.** 메모리 세션을 사용할 경우 재시작 후 다시 로그인한다. 운영에서는 HTTPS와 `Secure`, `HttpOnly`, `SameSite=Lax` 쿠키를 사용한다. 쿠키의 경로는 `/`로 하고 호스트에만 적용한다. 로그아웃은 인증 컨텍스트 제거, 세션 무효화, 쿠키 만료를 완료한 뒤 `204`를 반환한다.
+
+### CSRF 요청 흐름과 오류 우선순위
+
+- `WebSessionServerCsrfTokenRepository`로 토큰을 서버 세션에 보관한다. `GET /auth/csrf`는 프레임워크가 요청에 노출한 `Mono<CsrfToken>`을 구독해 `200 OK`와 `{"headerName":"X-CSRF-TOKEN","token":"…"}`, `Cache-Control: no-store`를 반환한다. 프레임워크의 XOR 요청 처리기를 유지하고 클라이언트는 받은 토큰 표현을 그대로 헤더에 보낸다. [Spring Security WebFlux CSRF](https://docs.spring.io/spring-security/reference/7.0/reactive/exploits/csrf.html)
+- 클라이언트는 가입·로그인 전에 세션 쿠키와 토큰을 받고, 해당 POST에 쿠키와 토큰 헤더를 함께 보낸다. 로그인 성공 시 기존 CSRF 토큰을 무효화하고, 클라이언트는 새 쿠키로 토큰을 다시 조회한 후 경매 쓰기나 로그아웃을 요청한다. 세션이 끝나면 새 세션과 토큰으로 시작한다.
+- 가입·로그인은 익명 접근을 허용하며 CSRF 누락·불일치는 `403 AUTH_CSRF_INVALID`다. 경매 쓰기와 로그아웃에서는 세션이 없거나 만료됐으면 CSRF 헤더 유무와 관계없이 `401 AUTH_REQUIRED`, 유효한 세션에서 토큰 검사에 실패하면 `403 AUTH_CSRF_INVALID`를 제안한다. 기본 필터 순서에서는 CSRF 거절이 인가보다 먼저 발생할 수 있으므로, 이 우선순위는 CSRF 실패 처리기에서 보호 경로의 세션 인증 여부를 확인해 맞춘다. CSRF에 실패한 요청은 컨트롤러에 도달하지 않는다.
+
+### 보안 구성에서 확인할 사항
+
+| 항목 | 적용 방안 |
+| --- | --- |
+| JSON API 응답 | 기본 로그인 폼, HTTP Basic, 로그인 페이지 리다이렉트를 끈다. 인증 진입점, 로그인 실패 처리기, 접근 거부 처리기에서 공통 Problem Details를 반환한다. 기존 경매 비즈니스 오류는 컨트롤러 응답을 따른다. |
+| 로그인 비용과 실패 처리 | 존재하지 않는 ID에도 비교 가능한 해시 검증 경로를 두고, 계정 키와 요청 출처를 기준으로 시도를 제한한다. 비밀번호·해시·세션 쿠키·CSRF 토큰은 로그에 남기지 않는다. |
+| 버전과 배포 | Spring Boot가 관리하는 Security 의존성 버전을 사용한다. 초기에는 동일 출처 정책을 유지한다. 별도 출처 클라이언트나 다중 인스턴스가 필요해질 때 허용 출처와 공유 세션 저장소를 다시 결정한다. |
+
+## 4. 인가 계층과 역할
+
+| 계층 | 판단하는 질문 | 초기 적용 |
+| --- | --- | --- |
+| HTTP 요청 | 이 HTTP 메서드와 경로에 접근할 수 있는가? | `SecurityWebFilterChain`의 `authorizeExchange`에 공개·회원 경로를 명시하고 `anyExchange().denyAll()`을 마지막에 둔다. |
+| 서비스 메서드 | 호출 경로와 관계없이 이 유스케이스에 별도 권한이 필요한가? | 초기 공개·회원 구분은 HTTP에서 처리한다. 운영 기능처럼 독립된 권한이 생기면 설정에서 `@EnableReactiveMethodSecurity`를 활성화하고 해당 Spring 빈의 리액티브 진입 메서드에 `@PreAuthorize`를 적용하는 방식을 검토한다. |
+| 도메인 | 이 회원이 지금 이 경매에서 해당 작업을 할 수 있는가? | 컨트롤러가 서버 Principal에서 읽은 내부 회원 ID를 서비스에 명시적으로 전달한다. 서비스는 기존 트랜잭션에서 필요한 행을 잠근 뒤 아이템 소유권, 판매자 본인 여부, 현재 최고 입찰자, 경매 상태·기한을 판정한다. 기존 오류 코드와 입찰 거절의 멱등성 규칙을 적용한다. |
+
+[Spring Security WebFlux 요청 인가](https://docs.spring.io/spring-security/reference/reactive/authorization/authorize-http-requests.html) · [Spring Security 리액티브 메서드 인가](https://docs.spring.io/spring-security/reference/7.0/reactive/authorization/method.html)
+
+| HTTP 접근 수준 | 경로 | 규칙 |
+| --- | --- | --- |
+| 공개 | `GET /auctions`, `GET /auctions/{auctionId}`, `GET /auth/csrf` | `permitAll()` |
+| 공개 요청, CSRF 필요 | `POST /members`, `POST /auth/login` | `permitAll()`과 CSRF 검증 |
+| 인증 회원 | `POST /auctions`, `POST /auctions/{auctionId}/bids`, `POST /auctions/{auctionId}/cancel`, `POST /auth/logout` | `authenticated()`과 CSRF 검증 |
+| 나머지 | 새 경로와 미등록 HTTP 메서드 | 기본 거부 |
+
+초기 계정 권한은 인증 회원 한 종류로 제안한다. 역할 테이블이나 역할 상속은 운영 기능의 요구가 생길 때 설계한다. 한 회원은 경매마다 판매자나 입찰자가 될 수 있으므로, 그 구분은 해당 경매의 데이터에서 판단한다. 로그인·CSRF·인가 필터와 동일한 HTTP 메서드·경로 규칙을 사용해 오류 우선순위를 맞춘다.
+
+마감·정산 배치는 HTTP 세션과 독립적으로 기존 내부 서비스 경로에서 실행한다. 메서드 인가를 추가할 때는 사용자용 진입점과 배치 진입점을 구분하고, 쓰기 권한은 작업 실행 전에 판정한다. 락을 잡아 확인해야 하는 소유권이나 경매 상태는 서비스 트랜잭션에서 판정한다.
+
+## HTTP 계약 제안
+
+| 요청 | 정상 응답 | 주요 오류 |
+| --- | --- | --- |
+| `GET /auth/csrf` | `200 OK`, `headerName`, `token`과 필요한 경우 세션 쿠키 | — |
+| `POST /members` · JSON `loginId`, `password`, `displayName` | `201 Created`, 문자열 `memberId`, `displayName`, UTC `createdAt`. 로그인은 별도 요청이다. | `400 MEMBER_INVALID_REQUEST`, `403 AUTH_CSRF_INVALID`, `409 MEMBER_LOGIN_ID_TAKEN` |
+| `POST /auth/login` · JSON `loginId`, `password` | `200 OK`, 세션 쿠키와 문자열 `memberId`, `displayName` | `400 AUTH_INVALID_REQUEST`, `401 AUTH_INVALID_CREDENTIALS`, `403 AUTH_CSRF_INVALID` |
+| `POST /auth/logout` | 유효한 세션을 무효화하고 쿠키를 만료시킨 뒤 `204 No Content` | `401 AUTH_REQUIRED`, `403 AUTH_CSRF_INVALID` |
+
+입력 오류에는 기존 경매 API와 같은 Problem Details 및 `errors` 배열을 사용한다. 로그인 시도 제한의 수치는 로그인 구현 전에 확정한다. [OWASP 인증 지침](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)
+
+## #15 회원 가입 세부 계약
+
+#15의 자격 증명 저장 구조, 입력 검증, 응답 및 가입 운영 계약을 아래와 같이 확정한다. 로그인·인증 세션의 세부 계약은 후속 작업에서 검토한다.
+
+### #15의 보안 적용 범위
+
+- HTTP 메서드와 경로로 한정한 Spring Security 체인을 둔다. `GET /auth/csrf`와 `POST /members`는 인증 없이 접근할 수 있고, 가입 POST는 해당 익명 WebSession의 CSRF 토큰을 요구한다. 이 체인에서 로그인 폼, HTTP Basic, 기본 로그아웃 경로를 비활성화한다.
+- 경매 라우트는 #15 체인의 매칭 대상에서 제외한다. Spring Boot의 추가 기본 체인이 기존 경매 경로를 가로채지 않는지 전체 애플리케이션의 HTTP 테스트로 확인한다. 익명 경매 GET의 응답, 인증이 없는 등록·입찰·취소의 기존 `401`, 기존 경로의 비즈니스 응답을 회귀 검증한다.
+- 문서의 전체 경로 인가 규칙과 `denyAll()`은 로그인·인증 세션을 연결하는 후속 작업에서 적용한다.
+
+### 가입 접근과 자원 한도
+
+첫 배포에서는 신뢰하는 리버스 프록시에서 `GET /auth/csrf`와 `POST /members`를 운영자가 허용한 네트워크 또는 VPN으로 제한한다. 애플리케이션 포트는 해당 프록시에서만 도달할 수 있게 배포한다. 제한은 토큰 발급이나 본문 읽기 전에 적용하며, 요청 출처는 프록시가 검증한 클라이언트 주소를 기준으로 한다. 프록시에서 TLS를 종료하면 앱에 `server.reactive.session.cookie.secure=true`를 설정한다. 로컬 개발에서는 루프백 접근을 허용한다. 공개 가입이 필요해지면 가입 허용 방식과 계정 존재 노출 정책을 다시 결정한다.
+
+| 대상 | 초기 적용값 | 초과 시 |
+| --- | --- | --- |
+| 토큰 발급·가입 요청 | 프록시에서 출처별 각 경로에 분당 30건·10건 | `429`, 남은 대기 시간을 `Retry-After`로 전달 |
+| 익명 CSRF WebSession | 가입 단계 단일 인스턴스에 최대 1,000개, 유휴 10분 | 새 세션 생성이 필요한 요청에 `503 AUTH_CSRF_SESSION_CAPACITY`, `Retry-After: 5` |
+| 가입 요청 본문 | 최대 8 KiB. 실제 읽은 바이트에 적용하며 `Content-Length`가 없는 요청에도 적용 | `413 MEMBER_REQUEST_TOO_LARGE` |
+| Argon2id 해싱 | 인스턴스당 동시 실행 2건, 대기 4건, 최대 대기 1초 | `503 MEMBER_SIGNUP_BUSY`, `Retry-After: 1` |
+
+기존 세션으로 토큰을 읽는 요청에는 새 세션을 할당하지 않는다. CSRF에 실패한 가입 POST도 새 세션을 할당하지 않는다. 해싱 작업은 이벤트 루프와 분리하고 한도가 가득 차면 대기열에 추가하지 않는다. 대기 시간이 끝난 작업은 해싱을 시작하지 않으며, 응답이 중단돼도 실행 중인 작업의 슬롯은 실제 작업 종료 후 반환한다. 수치는 부하 측정 후 조정한다. 가입 단계의 10분은 익명 CSRF 세션에만 적용한다. 후속 로그인 성공 시 인증 세션의 확정된 유휴 만료값 30분을 적용한다.
+
+### 자격 증명 저장 구조
+
+새 Flyway 마이그레이션 `V4__create_member_credentials.sql`에 아래 테이블을 추가한다.
+
+| 컬럼 | 타입과 제약 | 의미 |
+| --- | --- | --- |
+| `member_id` | `BIGINT PRIMARY KEY REFERENCES members(id)` | 기존 내부 회원 ID. 회원당 자격 증명 한 행을 보장한다. |
+| `login_id` | `TEXT COLLATE "C" NOT NULL` · `UNIQUE` 제약 `member_credentials_login_id_key` | 소문자로 정규화된 로그인 ID. `CHECK (login_id ~ '^[a-z0-9_]{4,32}$')`로 저장 형식도 검증한다. |
+| `password_hash` | `TEXT NOT NULL` | 알고리즘과 비용 파라미터, 무작위 salt가 들어 있는 Argon2id 인코딩 문자열 |
+
+기존 회원 행과 Flyway V1~V3는 유지한다. 기존 회원의 자격 증명은 자동 생성하지 않는다. 표시 이름과 가입 시각은 `members`에 저장한다. 초기 Argon2id 비용은 메모리 19 MiB, 반복 2회, 병렬도 1을 하한으로 제안한다. 구현 시 배포 환경에서 소요 시간을 측정하고 이벤트 루프 밖에서 동시 해싱 수를 제한한다. 요청 본문과 자격 증명은 로그에 남기지 않는다. [OWASP 비밀번호 저장 지침](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
+
+입력을 검증하고 비밀번호를 해싱한 뒤 R2DBC 트랜잭션을 시작한다. `members`를 생성하고 반환한 ID로 자격 증명을 넣은 다음, `gold_supply`의 보유량을 조건부 갱신하고 지갑을 만든다. `201`은 커밋을 확인한 뒤 보낸다. 로그인 ID 충돌은 SQLSTATE `23505`와 제약 이름을 함께 확인해 롤백 완료 뒤 `409`로 변환한다. 다른 제약 위반은 가입 내부 오류로 처리한다. Gold 한도 부족 시 가용·예약 잔액 모두 0으로 지갑을 만들고, `gold_supply` 행이 없으면 가입을 롤백한다. [PostgreSQL 오류 코드](https://www.postgresql.org/docs/17/errcodes-appendix.html) · [가입 보너스 쓰기 경로](bidding-db-design.md#회원-가입과-gold-발행-쓰기-경로)
+
+### 요청과 입력 검증
+
+클라이언트는 먼저 `GET /auth/csrf`로 받은 토큰과 같은 세션의 쿠키를 준비한다. `POST /members`에 쿠키와 응답의 `headerName`으로 지정된 CSRF 헤더를 보내고, `Content-Type: application/json`과 아래 세 문자열을 포함한 JSON 객체를 전송한다.
+
+| 필드 | 검증 및 저장 |
+| --- | --- |
+| `loginId` | 양끝의 ASCII 공백 문자(U+0009~U+000D, U+0020)를 제거한다. 4~32 ASCII 문자이며 영문·숫자·밑줄만 허용한다. 검증 뒤 로케일에 독립적으로 소문자로 변환한다. |
+| `password` | 15~128 Unicode 코드 포인트. 양끝 공백, 대소문자와 Unicode 표현을 그대로 해싱한다. |
+| `displayName` | 양끝에서 Java `String.strip()` 기준 공백을 제거한 뒤 1~40 Unicode 코드 포인트. 내부 공백과 대소문자를 유지하고 제어 문자(U+0000~U+001F, U+007F~U+009F)는 거절한다. 중복을 허용한다. |
+
+애플리케이션에서는 CSRF를 확인한 뒤 미디어 타입, 본문 크기, JSON 구조, 필드 순으로 검증한다. 미디어 타입은 `application/json`과 선택적 `charset=UTF-8`만 허용한다. 헤더 누락, 다른 charset 및 `application/*+json`은 `415`다. 프록시의 접근·요청 제한은 애플리케이션에 도달하기 전에 적용된다.
+
+세 필드는 필수다. 같은 필드에서는 누락·`null`(`REQUIRED`), 문자열 타입(`INVALID_STRING`), 짝이 없는 UTF-16 서로게이트나 금지 문자(`INVALID_FORMAT`), 길이(`OUT_OF_RANGE`) 순으로 확인하고 첫 실패를 반환한다. `loginId`와 `displayName`의 양끝 공백은 문자·길이 검사 전에 제거한다. 예를 들어 `loginId`가 `A!`면 `INVALID_FORMAT`, `A`면 `OUT_OF_RANGE`다. 서로 다른 필드 오류는 함께 반환한다. 알 수 없는 키는 `UNKNOWN_FIELD`로 표시한다. 중복 키, 빈 본문, 최상위 JSON 객체 하나로 파싱할 수 없는 본문은 필드 없는 `MALFORMED_JSON`이다.
+
+### 응답
+
+`201 Created`는 `application/json`으로 아래 세 필드를 반환한다. `createdAt`은 DB에 기록된 시각의 ISO 8601 UTC 표현이다. 생성된 회원을 식별하는 `Location: /members/{memberId}`를 반환한다. 이 URI의 조회 API는 후속 기능으로 검토한다. 가입 완료 뒤 클라이언트는 별도로 로그인한다. [RFC 9110의 201 응답](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.2)
+
+```json
+{"memberId":"42","displayName":"가을기사","createdAt":"2026-11-20T01:00:00Z"}
+```
+
+애플리케이션의 가입·토큰 응답은 `Cache-Control: no-store`를 사용한다. 애플리케이션 오류는 `application/problem+json`과 공통 `title`, `status`, `detail`, `code`, `retryable`을 반환한다. 아래 표에서 별도로 표시한 오류만 `retryable: true`다.
+
+| HTTP와 코드 | 조건 |
+| --- | --- |
+| `400 MEMBER_INVALID_REQUEST` | JSON 또는 필드 검증 실패. 이 응답에만 `errors` 배열을 포함한다. |
+| `403 AUTH_CSRF_INVALID` | 세션과 일치하는 CSRF 토큰이 없음. 본문을 검증하기 전에 거절한다. |
+| `409 MEMBER_LOGIN_ID_TAKEN` | 정규화된 ID가 이미 등록됨. 동일 본문 재전송도 같은 오류를 받는다. |
+| `413 MEMBER_REQUEST_TOO_LARGE` | 가입 본문이 8 KiB를 초과함 |
+| `415 MEMBER_UNSUPPORTED_MEDIA_TYPE` | 유효한 CSRF 토큰으로 요청했으나 미디어 타입 조건을 충족하지 않음 |
+| `503 AUTH_CSRF_SESSION_CAPACITY` | 토큰 발급에 필요한 새 익명 세션을 할당할 수 없음. `retryable: true`, `Retry-After: 5`. |
+| `503 MEMBER_SIGNUP_BUSY` | 해싱 슬롯 대기열이 찼거나 대기 한도를 초과함. `retryable: true`, `Retry-After: 1`. |
+| `503 MEMBER_SIGNUP_TEMPORARILY_UNAVAILABLE` | 일시 장애 또는 시한 초과로 가입을 완료하지 못했고, 트랜잭션 미시작 또는 롤백이 확인됨. `retryable: true`, `Retry-After: 1`. |
+| `503 MEMBER_SIGNUP_OUTCOME_UNKNOWN` | 커밋 중 연결 단절이나 응답 시한 초과로 커밋 여부를 확인할 수 없음. 자동 재전송을 중단한다. |
+| `500 MEMBER_SIGNUP_FAILED` | 그 밖의 처리 오류. 공개 응답에는 일반 메시지를 사용한다. |
+
+가입 요청 및 응답에는 `requestId`가 없다. 성공 응답에 로그인 ID, 비밀번호, 해시, 잔액을 포함하지 않는다. 중복 응답은 기존 회원의 식별자나 세션을 반환하지 않는다.
+
+### 타임아웃과 재요청
+
+- 입력 검증 완료부터 해싱 대기·실행, DB 연결 대기, 트랜잭션 완료까지 **전체 5초**를 적용한다. PostgreSQL 트랜잭션에는 행 락 대기 **2초**를 적용하고, DB 작업을 시작할 때 남은 요청 시간으로 실행 한도를 제한한다. 시간이 끝난 요청은 새 DB 작업을 시작하지 않는다. 시한까지 진행 중인 트랜잭션의 종료를 확인하지 못하면 결과 불명을 반환한다. 응답 이후 필요한 롤백과 연결 정리는 완료한다.
+- 서버는 가입 트랜잭션을 자동 재시도하지 않는다. 커밋되지 않았음을 확인한 일시 오류는 `Retry-After` 이후 같은 입력으로 재요청할 수 있다. 세션 또는 토큰이 만료됐으면 먼저 토큰을 다시 받는다.
+- 결과 불명 응답이나 네트워크 단절 뒤에는 로그인 기능이 제공되면 사용자가 같은 자격 증명으로 먼저 로그인해 본다. 이후 같은 ID로 가입을 재요청해 `409`를 받더라도 그 응답은 ID가 이미 존재한다는 뜻만 가진다. 로그인 기능이 없는 #15 단계에서는 사용자에게 가입 결과가 확인되지 않았음을 표시하고 필요한 경우 운영자에게 확인하도록 안내한다.
+
+## 작업 범위
+
+1. **회원 가입**에서 자격 증명 저장, 회원·지갑·Gold 트랜잭션, `POST /members`를 구현한다. 가입 요청의 CSRF 계약을 지키기 위해 `GET /auth/csrf` 및 가입 경로의 CSRF 보호까지 포함한다. 이때 익명 WebSession은 CSRF 토큰 보관에 사용한다. [회원 가입 이슈 #15](https://github.com/JM-Na/rpg-auction/issues/15)
+2. **Spring Security 로그인·인증 세션**에서 로그인·로그아웃, 30분 유휴 만료, 인증 컨텍스트 저장과 세션 ID 교체, 경매 쓰기의 인증·CSRF·Principal 연계를 구현한다. 가입에서 마련한 CSRF 계약을 재사용한다. 인증된 상태에서 같은 계정으로 로그인, 다른 계정으로 전환, 재로그인 실패 시 기존 Principal·세션·CSRF 토큰을 유지하거나 교체하는 정책은 이 후속 작업에서 정한다.
+
+## 구현 전 합의와 검증
+
+- 작업별 구현 전에 동일 출처 웹 클라이언트와 제한된 가입 배포 가정, 남아 있는 저장 구조와 HTTP 세부 계약을 확인한다.
+- PostgreSQL에서 대소문자만 다른 동시 가입의 성공 한 건·중복 한 건, 보너스 중복 지급 방지, 보유량 한도 부족 시 0 Gold 지갑, 지갑 생성 실패 시 전체 롤백을 검증한다.
+- #15 HTTP 테스트에서 입력 경계값과 공백·대소문자, 잘못된 JSON과 미지원 본문 형식, CSRF 우선순위, 성공·중복 응답의 필드를 검증한다.
+- #15에서 본문 크기 제한과 세션·해싱 포화 응답, 락 대기 초과 후 롤백과 재요청, 커밋 결과 불명의 응답을 검증한다. 프록시의 가입 접근 제한과 요청 빈도 제한은 배포 환경에서 확인한다.
+- 실제 보안 필터 체인을 포함한 HTTP 테스트에서 익명 경매 조회, 로그인 전후 쿠키와 CSRF 토큰 교체, 로그아웃 후 이전 세션 거절, 만료·미인증과 토큰 오류의 `401`·`403` 구분을 확인한다.
+- 실제 로그인 세션으로 등록·입찰·취소를 요청하고, 위조 회원 헤더가 있어도 서버 Principal의 ID로 권한을 판정하는지 확인한다.
+- 회원 A·B의 세션을 사용해 다른 판매자의 취소가 기존 오류로 거절되고, 공개 경로와 같은 URL의 미등록 HTTP 메서드는 허용되지 않는지 확인한다. 배치가 회원 세션 없이 계속 정산하는지도 검증한다.

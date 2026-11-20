@@ -27,9 +27,11 @@ dependencies {
     annotationProcessor 'org.projectlombok:lombok'
 
     implementation 'org.springframework.boot:spring-boot-starter-webflux'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    runtimeOnly 'org.bouncycastle:bcprov-jdk18on:1.87'
     implementation 'org.springframework.boot:spring-boot-starter-data-r2dbc'
     implementation 'org.springframework.boot:spring-boot-starter-flyway'
-    runtimeOnly 'org.postgresql:r2dbc-postgresql'
+    implementation 'org.postgresql:r2dbc-postgresql'
     // Flyway의 PostgreSQL 지원과 JDBC 연결은 실행 중에 필요하다.
     runtimeOnly 'org.flywaydb:flyway-database-postgresql'
     runtimeOnly 'org.postgresql:postgresql'
