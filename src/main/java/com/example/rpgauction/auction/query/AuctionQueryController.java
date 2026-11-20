@@ -32,6 +32,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
 
+/** 익명 경매 GET의 입력을 검증하고, PostgreSQL 조회 결과에서 공개 필드와 다음 페이지 위치를 구성한다. */
 @RestController
 @RequiredArgsConstructor
 class AuctionQueryController {
@@ -48,6 +49,7 @@ class AuctionQueryController {
 
     private final AuctionQueryStore store;
 
+    /** 진행 단계·페이지 크기·커서를 검증한 뒤 필터와 정렬을 스토어에 맡긴다. */
     @GetMapping("/auctions")
     Mono<ResponseEntity<?>> list(@RequestParam MultiValueMap<String, String> params) {
         for (var param : params.entrySet()) {
@@ -86,12 +88,14 @@ class AuctionQueryController {
             return invalid("cursor", "INVALID_CURSOR");
         }
         int pageSize = limit;
+        // 한 건을 더 읽어 추가 페이지가 있는지 확인한다. 응답에는 요청한 크기만큼만 담는다.
         return store.list(phase, pageSize + 1, position).collectList()
                 .<ResponseEntity<?>>map(rows -> success(page(rows, phase, pageSize)))
                 .timeout(QUERY_TIMEOUT)
                 .onErrorResume(this::queryError);
     }
 
+    /** 등록 응답의 Location을 조회하면 목록과 공통인 공개 필드에 등록 시각과 정산·취소 완료 시각을 더해 반환한다. */
     @GetMapping("/auctions/{auctionId}")
     Mono<ResponseEntity<?>> detail(@PathVariable("auctionId") String rawId) {
         Long id = positiveId(rawId);
@@ -115,12 +119,14 @@ class AuctionQueryController {
         var visible = rows.subList(0, Math.min(rows.size(), limit));
         String nextCursor = null;
         if (rows.size() > limit) {
+            // 다음 페이지는 초과 조회한 행이 아니라 실제로 반환한 마지막 행의 다음 위치부터 읽는다.
             var last = visible.getLast();
             nextCursor = encode(phase, new Position(last.endsAt(), last.id()));
         }
         return new Page(visible.stream().map(AuctionQueryController::summary).toList(), nextCursor);
     }
 
+    /** 공개 필드를 명시적으로 선택한다. BIGINT 식별자는 클라이언트 정밀도 손실을 막기 위해 문자열로 보낸다. */
     private static Map<String, Object> summary(Auction auction) {
         Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("auctionId", Long.toString(auction.id()));
@@ -135,11 +141,13 @@ class AuctionQueryController {
         return fields;
     }
 
+    /** 다음 요청에서 검증할 버전과 단계, 정렬에 사용하는 마감 시각과 숫자 ID를 커서에 담는다. */
     private static String encode(Phase phase, Position position) {
         String payload = "1|" + phase.name() + "|" + position.endsAt() + "|" + position.id();
         return Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
     }
 
+    /** 현재 필터에 속한 정규 형식의 커서만 허용하고 PostgreSQL 정렬에 쓸 정밀도를 검사한다. */
     private static Position decode(String cursor, Phase phase) {
         if (cursor.length() > 160) {
             return null;
@@ -177,6 +185,7 @@ class AuctionQueryController {
                 "경매 조회 입력을 확인해 주세요.", null, List.of(fieldError(field, code)))));
     }
 
+    /** 조회 시한 초과는 재시도 가능한 응답으로, 그 밖의 오류는 일반 서버 오류로 전달한다. */
     private Mono<ResponseEntity<?>> queryError(Throwable error) {
         if (error instanceof TimeoutException) {
             return Mono.just(withoutCache(AuctionHttp.problem(HttpStatus.SERVICE_UNAVAILABLE,

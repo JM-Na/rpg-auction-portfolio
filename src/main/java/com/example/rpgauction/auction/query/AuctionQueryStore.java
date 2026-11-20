@@ -11,10 +11,12 @@ import org.springframework.stereotype.Repository;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+/** 읽기 전용 SQL에서 경매 상태·입찰 시각·최고가를 합쳐 목록과 상세에 공통으로 쓰는 조회 결과를 만든다. */
 @Repository
 @RequiredArgsConstructor
 class AuctionQueryStore {
 
+    // OPEN 경매의 단계는 한 SQL 안에서 고정된 statement_timestamp()로 시작·마감 경계를 판정한다.
     private static final String AUCTIONS = """
             SELECT a.id, a.item_id, d.name AS item_name, a.status, a.starting_bid_gold,
                    b.amount AS highest_bid_gold, a.listed_at, a.starts_at, a.ends_at, a.finalized_at,
@@ -34,6 +36,7 @@ class AuctionQueryStore {
 
     private final DatabaseClient db;
 
+    /** 마감 시각과 숫자 ID를 함께 비교해 같은 마감 시각의 경매도 일관된 순서로 이어 읽는다. */
     Flux<Auction> list(Phase phase, int limit, Position after) {
         String boundary = after == null ? "" : " AND (ends_at, id) > (:endsAt, :id)";
         var query = db.sql("SELECT * FROM (" + AUCTIONS + " WHERE a.status = :status) AS auctions"
@@ -47,6 +50,7 @@ class AuctionQueryStore {
         return query.map((row, metadata) -> read(row)).all();
     }
 
+    /** 상세에는 단계 필터를 적용하지 않는다. 행이 없으면 컨트롤러가 404를 응답한다. */
     Mono<Auction> find(long id) {
         return db.sql(AUCTIONS + " WHERE a.id = :id")
                 .bind("id", id)

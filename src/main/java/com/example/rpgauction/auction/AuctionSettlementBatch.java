@@ -18,7 +18,11 @@ import com.example.rpgauction.auction.SettlementResult.Skipped;
 import com.example.rpgauction.auction.SettlementResult.Sold;
 import com.example.rpgauction.auction.SettlementResult.Unsold;
 
-/** 한 스케줄러가 순차 호출하며 현재 전체 순회의 기준 시각과 조회 위치를 보관한다. */
+/**
+ * 한 배치에서 후보를 읽고 각 후보의 정산을 순차로 시도한다.
+ * 스케줄러는 이전 배치가 끝난 뒤 다음 배치를 시작한다. 같은 순회에서는 DB 기준 시각을 유지하고
+ * 마지막으로 처리한 후보 다음부터 조회한다.
+ */
 @Component
 @Slf4j
 @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
@@ -29,6 +33,7 @@ class AuctionSettlementBatch {
     private final SettlementBatchStore store;
     private final AuctionSettlementService settlement;
 
+    // 이 기준 시각보다 늦게 마감되는 경매는 현재 순회의 후보에서 제외한다.
     private OffsetDateTime cutoff;
     private Candidate cursor;
 
@@ -45,6 +50,7 @@ class AuctionSettlementBatch {
                                 .concatMap(candidate -> attempt(batchId, candidate, counts))
                                 .then(Mono.fromRunnable(() -> {
                                     if (candidates.size() < PAGE_SIZE) {
+                                        // 현재 기준 시각으로 더 읽을 후보가 없으면 다음 배치에서 새 순회를 시작한다.
                                         cutoff = null;
                                         cursor = null;
                                     }
