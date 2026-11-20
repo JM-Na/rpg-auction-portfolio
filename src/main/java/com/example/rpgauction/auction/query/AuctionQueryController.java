@@ -1,4 +1,4 @@
-package com.example.rpgauction.auction;
+package com.example.rpgauction.auction.query;
 
 import static com.example.rpgauction.web.AuctionHttp.fieldError;
 import static com.example.rpgauction.web.AuctionHttp.positiveId;
@@ -15,9 +15,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 
-import com.example.rpgauction.auction.AuctionQueryStore.Auction;
-import com.example.rpgauction.auction.AuctionQueryStore.Phase;
-import com.example.rpgauction.auction.AuctionQueryStore.Position;
+import com.example.rpgauction.auction.query.AuctionQueryStore.Auction;
+import com.example.rpgauction.auction.query.AuctionQueryStore.Phase;
+import com.example.rpgauction.auction.query.AuctionQueryStore.Position;
 import com.example.rpgauction.web.AuctionHttp;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;

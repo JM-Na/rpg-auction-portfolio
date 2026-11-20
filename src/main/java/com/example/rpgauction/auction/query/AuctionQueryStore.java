@@ -1,4 +1,4 @@
-package com.example.rpgauction.auction;
+package com.example.rpgauction.auction.query;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;

@@ -1,4 +1,4 @@
-package com.example.rpgauction.auction;
+package com.example.rpgauction.auction.query;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -7,8 +7,8 @@ import static org.mockito.Mockito.when;
 import java.time.Instant;
 import java.util.concurrent.TimeoutException;
 
-import com.example.rpgauction.auction.AuctionQueryStore.Auction;
-import com.example.rpgauction.auction.AuctionQueryStore.Phase;
+import com.example.rpgauction.auction.query.AuctionQueryStore.Auction;
+import com.example.rpgauction.auction.query.AuctionQueryStore.Phase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;

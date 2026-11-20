@@ -1,10 +1,9 @@
-package com.example.rpgauction.auction;
+package com.example.rpgauction.auction.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -15,8 +14,6 @@ import org.springframework.boot.flyway.autoconfigure.FlywayConnectionDetails;
 import org.springframework.boot.r2dbc.autoconfigure.R2dbcConnectionDetails;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.testcontainers.junit.jupiter.Container;
@@ -35,7 +32,6 @@ class AuctionQueryIntegrationTest {
 
     @Autowired private DatabaseClient db;
     @Autowired private AuctionQueryController query;
-    @Autowired private AuctionRegistrationController registration;
 
     private WebTestClient client;
     private OffsetDateTime now;
@@ -48,8 +44,6 @@ class AuctionQueryIntegrationTest {
         now = db.sql("SELECT statement_timestamp() AS db_now")
                 .map((row, metadata) -> row.get("db_now", OffsetDateTime.class)).one().block(WAIT);
         seller = member("seller");
-        db.sql("INSERT INTO wallets (member_id, available_gold, reserved_gold) VALUES (:seller, 1000, 0)")
-                .bind("seller", seller).fetch().rowsUpdated().block(WAIT);
         client = WebTestClient.bindToController(query).build();
     }
 
@@ -114,33 +108,6 @@ class AuctionQueryIntegrationTest {
                 .jsonPath("$.errors[0].code").isEqualTo("INVALID_CURSOR");
         client.get().uri("/auctions?phase=SOLD").exchange().expectStatus().isOk()
                 .expectBody().json("{\"items\":[],\"nextCursor\":null}");
-    }
-
-    @Test
-    void followsRealRegistrationLocationAnonymously() {
-        long item = item();
-        String location = AuctionRegistrationControllerTest.authenticatedClient(registration, seller)
-                .post().uri("/auctions").contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(Map.of("itemId", Long.toString(item), "startingBidGold", 500,
-                        "durationHours", 12, "requestId", UUID.randomUUID()))
-                .exchange().expectStatus().isCreated().expectBody().returnResult()
-                .getResponseHeaders().getFirst(HttpHeaders.LOCATION);
-        assertThat(location).startsWith("/auctions/");
-
-        client.get().uri(location).exchange().expectStatus().isOk()
-                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
-                .expectBody()
-                .jsonPath("$.auctionId").isEqualTo(location.substring("/auctions/".length()))
-                .jsonPath("$.itemId").isEqualTo(Long.toString(item))
-                .jsonPath("$.itemName").isEqualTo("Sword")
-                .jsonPath("$.phase").isEqualTo("WAITING")
-                .jsonPath("$.listedAt").value(String.class, value -> assertThat(value).endsWith("Z"))
-                .jsonPath("$.startsAt").value(String.class, value -> assertThat(value).endsWith("Z"))
-                .jsonPath("$.endsAt").value(String.class, value -> assertThat(value).endsWith("Z"))
-                .jsonPath("$.sellerId").doesNotHaveJsonPath()
-                .jsonPath("$.requestId").doesNotHaveJsonPath()
-                .jsonPath("$.bidderId").doesNotHaveJsonPath()
-                .jsonPath("$.currentBidId").doesNotHaveJsonPath();
     }
 
     private void assertPhase(long id, String status, String phase, Integer highest) {

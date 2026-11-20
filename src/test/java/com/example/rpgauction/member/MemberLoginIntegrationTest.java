@@ -119,6 +119,31 @@ class MemberLoginIntegrationTest {
     }
 
     @Test
+    void followsRealRegistrationLocationAnonymously() {
+        var anonymous = csrf(null);
+        String sellerId = signup(anonymous, "queryseller");
+        var seller = csrf(loginCookie(anonymous, "queryseller", sellerId));
+        long item = item(Long.parseLong(sellerId));
+        String location = register(seller, item);
+        assertThat(location).startsWith("/auctions/");
+
+        client().get().uri(location).exchange().expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody()
+                .jsonPath("$.auctionId").isEqualTo(location.substring("/auctions/".length()))
+                .jsonPath("$.itemId").isEqualTo(Long.toString(item))
+                .jsonPath("$.itemName").isEqualTo("Sword")
+                .jsonPath("$.phase").isEqualTo("WAITING")
+                .jsonPath("$.listedAt").value(String.class, value -> assertThat(value).endsWith("Z"))
+                .jsonPath("$.startsAt").value(String.class, value -> assertThat(value).endsWith("Z"))
+                .jsonPath("$.endsAt").value(String.class, value -> assertThat(value).endsWith("Z"))
+                .jsonPath("$.sellerId").doesNotHaveJsonPath()
+                .jsonPath("$.requestId").doesNotHaveJsonPath()
+                .jsonPath("$.bidderId").doesNotHaveJsonPath()
+                .jsonPath("$.currentBidId").doesNotHaveJsonPath();
+    }
+
+    @Test
     void concurrentLoginOnOneAnonymousSessionIssuesOnlyOneAuthenticatedCookie() throws Exception {
         var session = csrf(null);
         signup(session, "concurrentfirst");
