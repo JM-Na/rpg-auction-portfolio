@@ -158,7 +158,7 @@ JSON 본문에서 `requestId`(UUID)와 `amount`를 받는다. `requestId`는 DB�
 
 ### 성공 응답
 
-커밋된 입찰은 `201 Created`와 `Location: /auctions/{auctionId}/bids/{bidId}`를 반환한다. `Location`은 생성된 입찰의 URI이고, 이 URI의 상세 조회 `GET` 구현은 후속 작업으로 둔다.
+커밋된 입찰은 `201 Created`와 `Location: /auctions/{auctionId}/bids/{bidId}`를 반환한다. 입찰자 본인은 이 URI에서 승인 당시 기록을 조회할 수 있다. [입찰 상세 조회 계약](bid-detail-query-api.md)
 
 ```json
 {

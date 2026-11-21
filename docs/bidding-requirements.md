@@ -52,7 +52,7 @@
 ## 확정된 입찰 API 계약
 
 - 입찰 요청은 JSON 본문의 `requestId`로 UUID를 받는다. 클라이언트는 같은 입찰을 재시도할 때 요청 ID와 금액을 그대로 보낸다.
-- 새 입찰이 성공하면 `201 Created`와 `bidId`, `auctionId`, `requestId`, `amount`, `acceptedAt`을 반환한다. 개별 입찰 URI인 `/auctions/{auctionId}/bids/{bidId}`를 `Location` 헤더로 제공한다. 상세 조회 `GET`은 후속 작업이다.
+- 새 입찰이 성공하면 `201 Created`와 `bidId`, `auctionId`, `requestId`, `amount`, `acceptedAt`을 반환한다. 개별 입찰 URI인 `/auctions/{auctionId}/bids/{bidId}`를 `Location` 헤더로 제공한다. 입찰자 본인은 이 URI를 조회할 수 있다. [입찰 상세 조회 계약](bid-detail-query-api.md)
 - 입찰 상태·시간·금액·잔액 조건이 맞지 않거나 현재 최고 입찰자가 다시 입찰하면 `409 Conflict`로 응답한다. 판매자가 자기 경매에 입찰하면 `403 Forbidden`을 반환한다. 이 정상 거절은 [확정된 사유 코드](bidding-db-design.md#정상-거절-응답)를 멱등성 결과로 저장하고, Problem Details(`application/problem+json`)에 `retryable: false`를 담아 반환한다.
 - 잘못된 입력은 `400 BID_INVALID_REQUEST`, 대상 경매가 없으면 `404 BID_AUCTION_NOT_FOUND`를 반환한다. 두 경우 모두 멱등성 결과를 저장하지 않는다.
 - 같은 키와 같은 금액에는 기존 결과와 HTTP 상태를 그대로 반환한다. 성공 재응답에는 같은 `Location`을 포함하고, 정상 거절 재응답에는 같은 사유 코드를 사용한다. 유효한 요청에서 같은 키로 다른 금액을 제출하면 `409 BID_REQUEST_CONFLICT`를 반환하고 이전 기록을 유지한다.

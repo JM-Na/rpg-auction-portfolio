@@ -295,7 +295,7 @@ class MemberLoginIntegrationTest {
     @Test
     void walletValidatesQueryOnlyAfterAuthentication() {
         String uri = "/me/wallet?memberId=1&memberId=2&ownerId=";
-        assertWalletAuthRequired(client().get().uri(uri).header("X-Member-Id", "1").exchange());
+        assertAuthRequired(client().get().uri(uri).header("X-Member-Id", "1").exchange());
 
         var member = signedInMember("walletvalidation");
         client().get().uri(uri).cookie("SESSION", member.session().cookie()).exchange().expectStatus().isBadRequest()
@@ -313,7 +313,7 @@ class MemberLoginIntegrationTest {
         var clock = sessions.getClock();
         try {
             sessions.setClock(java.time.Clock.fixed(Instant.now().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
-            assertWalletAuthRequired(client().get().uri(uri).cookie("SESSION", member.session().cookie()).exchange());
+            assertAuthRequired(client().get().uri(uri).cookie("SESSION", member.session().cookie()).exchange());
         } finally {
             sessions.setClock(clock);
         }
@@ -358,13 +358,121 @@ class MemberLoginIntegrationTest {
                         """.formatted(available, reserved, total), JsonCompareMode.STRICT);
     }
 
-    private static void assertWalletAuthRequired(WebTestClient.ResponseSpec response) {
+    private static void assertAuthRequired(WebTestClient.ResponseSpec response) {
         response.expectStatus().isUnauthorized().expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
                 .expectBody()
                 .jsonPath("$.code").isEqualTo("AUTH_REQUIRED")
                 .jsonPath("$.retryable").isEqualTo(false)
                 .jsonPath("$.errors").doesNotHaveJsonPath();
+    }
+
+    /** 실제 입찰의 Location을 따라가고, 경쟁 입찰과 정산 뒤에도 최초 승인 기록이 유지되는지 검증한다. */
+    @Test
+    void bidDetailFollowsOriginalAndReplayedLocationThroughSettlement() {
+        var seller = signedInMember("biddetailseller");
+        var bidder = signedInMember("biddetailfirst");
+        var other = signedInMember("biddetailsecond");
+        String auction = register(seller.session(), item(seller.id()));
+        setAuctionTime(auction, false);
+
+        UUID requestId = UUID.randomUUID();
+        var first = placeBid(bidder.session(), auction, requestId, 500).expectBody(BidReceipt.class).returnResult();
+        var receipt = Objects.requireNonNull(first.getResponseBody());
+        String location = Objects.requireNonNull(first.getResponseHeaders().getFirst(HttpHeaders.LOCATION));
+        assertThat(location).isEqualTo(auction + "/bids/" + receipt.bidId());
+        assertThat(receipt.requestId()).isEqualTo(requestId);
+        assertThat(receipt.amount()).isEqualTo(500);
+        assertThat(receipt.acceptedAt()).endsWith("Z");
+        assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
+
+        placeBid(bidder.session(), auction, requestId, 500)
+                .expectHeader().valueEquals(HttpHeaders.LOCATION, location)
+                .expectBody(BidReceipt.class).isEqualTo(receipt);
+        assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
+
+        placeBid(other.session(), auction, UUID.randomUUID(), 600);
+        assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
+
+        // 실제 타인 입찰, 다른 경매 경로, 없는 입찰을 같은 공개 오류로 응답한다.
+        assertBidNotFound(bidDetail(seller.session(), location).exchange());
+        assertBidNotFound(bidDetail(other.session(), location)
+                .header("X-Member-Id", Long.toString(bidder.id())).exchange());
+        String anotherAuction = register(seller.session(), item(seller.id()));
+        assertBidNotFound(bidDetail(bidder.session(), anotherAuction + "/bids/" + receipt.bidId()).exchange());
+        assertBidNotFound(bidDetail(bidder.session(), auction + "/bids/" + Long.MAX_VALUE).exchange());
+
+        setAuctionTime(auction, true);
+        assertThat(settlement.settle(auctionId(auction)).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
+        assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
+    }
+
+    /** 인증 우선순위와 두 ID의 검증, 미지원 쿼리 이름의 중복 제거를 실제 HTTP 경로에서 확인한다. */
+    @Test
+    void bidDetailValidatesInputsOnlyAfterAuthentication() {
+        String badIds = "/auctions/0/bids/9223372036854775808?memberId=1";
+        assertAuthRequired(client().get().uri(badIds).header("X-Member-Id", "1").exchange());
+
+        var member = signedInMember("biddetailvalidation");
+        bidDetail(member.session(), badIds).exchange().expectStatus().isBadRequest()
+                .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("BID_QUERY_INVALID_REQUEST")
+                .jsonPath("$.retryable").isEqualTo(false)
+                .jsonPath("$.errors.length()").isEqualTo(2)
+                .jsonPath("$.errors[0].field").isEqualTo("auctionId")
+                .jsonPath("$.errors[0].code").isEqualTo("INVALID_ID")
+                .jsonPath("$.errors[1].field").isEqualTo("bidId")
+                .jsonPath("$.errors[1].code").isEqualTo("INVALID_ID")
+                .jsonPath("$.requestId").doesNotHaveJsonPath();
+        bidDetail(member.session(), "/auctions/1/bids/1?memberId=&memberId=2").exchange()
+                .expectStatus().isBadRequest().expectBody()
+                .jsonPath("$.code").isEqualTo("BID_QUERY_INVALID_REQUEST")
+                .jsonPath("$.errors.length()").isEqualTo(1)
+                .jsonPath("$.errors[0].field").isEqualTo("memberId")
+                .jsonPath("$.errors[0].code").isEqualTo("UNKNOWN_PARAMETER");
+
+        var clock = sessions.getClock();
+        try {
+            sessions.setClock(java.time.Clock.fixed(Instant.now().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
+            assertAuthRequired(bidDetail(member.session(), badIds).exchange());
+        } finally {
+            sessions.setClock(clock);
+        }
+    }
+
+    private WebTestClient.ResponseSpec placeBid(Csrf session, String auction, UUID requestId, long amount) {
+        return post(session, auction + "/bids").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(Map.of("requestId", requestId, "amount", amount))
+                .exchange().expectStatus().isCreated();
+    }
+
+    private WebTestClient.RequestHeadersSpec<?> bidDetail(Csrf session, String location) {
+        return client().get().uri(location).cookie("SESSION", session.cookie());
+    }
+
+    private static void assertBidDetail(WebTestClient.ResponseSpec response, BidReceipt receipt) {
+        response.expectStatus().isOk()
+                .expectHeader().contentType(MediaType.APPLICATION_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().json("""
+                        {"auctionId":"%s","bidId":"%s","amount":%d,"acceptedAt":"%s"}
+                        """.formatted(receipt.auctionId(), receipt.bidId(), receipt.amount(), receipt.acceptedAt()),
+                        JsonCompareMode.STRICT);
+    }
+
+    private static void assertBidNotFound(WebTestClient.ResponseSpec response) {
+        response.expectStatus().isNotFound().expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectHeader().doesNotExist(HttpHeaders.RETRY_AFTER)
+                .expectBody()
+                .jsonPath("$.status").isEqualTo(404)
+                .jsonPath("$.code").isEqualTo("BID_NOT_FOUND")
+                .jsonPath("$.detail").isEqualTo("입찰을 찾을 수 없습니다.")
+                .jsonPath("$.retryable").isEqualTo(false)
+                .jsonPath("$.errors").doesNotHaveJsonPath()
+                .jsonPath("$.requestId").doesNotHaveJsonPath();
     }
 
     private SignedInMember signedInMember(String loginId) {
@@ -496,5 +604,8 @@ class MemberLoginIntegrationTest {
     }
 
     private record MemberBody(String memberId) {
+    }
+
+    private record BidReceipt(String auctionId, String bidId, UUID requestId, long amount, String acceptedAt) {
     }
 }
