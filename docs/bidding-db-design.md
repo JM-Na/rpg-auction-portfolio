@@ -99,7 +99,7 @@ erDiagram
 
 최고가와 최고 입찰자는 `current_bid_id`가 가리키는 불변의 `bids` 행에서 읽는다. 별도 예약 행을 두지 않는 후보에서는 `OPEN` 경매의 현재 최고 입찰 금액이 해당 경매의 활성 예약이다. 마감 시각이 지났어도 정산이 커밋되기 전에는 예약을 유지한다. 마감 후 같은 참조는 낙찰 이력으로 남으며 활성 예약 합계에는 포함하지 않는다. 경매별 예약 합계와 `wallets.reserved_gold`의 일치는 같은 트랜잭션의 갱신과 통합 테스트로 검증한다.
 
-입찰 이력 조회용 `(auction_id, accepted_at, id)` 인덱스는 조회 기능을 구현할 때 검토한다. 마감 배치의 조회는 V3의 `(ends_at, id) WHERE status = 'OPEN'` 부분 인덱스를 사용한다.
+본인 입찰 내역은 V5의 `(bidder_id, accepted_at DESC, id DESC)` 인덱스를 사용한다. 경매별 입찰 이력에 필요한 `(auction_id, accepted_at, id)` 인덱스는 해당 조회 기능을 구현할 때 검토한다. 마감 배치의 조회는 V3의 `(ends_at, id) WHERE status = 'OPEN'` 부분 인덱스를 사용한다. [내 입찰 내역 조회 계약](my-bids-query-api.md)
 
 ## Gold 타입과 상한
 

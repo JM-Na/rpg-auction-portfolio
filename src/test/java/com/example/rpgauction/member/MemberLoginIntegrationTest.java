@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Map;
@@ -12,9 +13,11 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.example.rpgauction.auction.AuctionSettlementService;
 import com.example.rpgauction.auction.SettlementResult;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.flyway.autoconfigure.FlywayConnectionDetails;
@@ -25,6 +28,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.server.session.InMemoryWebSessionStore;
@@ -37,6 +41,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class MemberLoginIntegrationTest {
     private static final String PASSWORD = "correct long password";
     private static final Duration WAIT = Duration.ofSeconds(10);
+    private static final AtomicLong LOGIN_ATTEMPT_CLOCK = new AtomicLong();
 
     @Container
     @ServiceConnection(type = {R2dbcConnectionDetails.class, FlywayConnectionDetails.class})
@@ -45,7 +50,19 @@ class MemberLoginIntegrationTest {
     @Autowired private DatabaseClient db;
     @Autowired private AuctionSettlementService settlement;
     @Autowired private InMemoryWebSessionStore sessions;
+    @TestBean(methodName = "testLoginAttempts", enforceOverride = true)
+    private LoginAttempts loginAttempts;
     @LocalServerPort private int port;
+
+    private static LoginAttempts testLoginAttempts() {
+        return new LoginAttempts(LOGIN_ATTEMPT_CLOCK::get);
+    }
+
+    /** 공용 IP의 로그인 기록이 다음 테스트에 영향을 주지 않도록 테스트 사이에서만 시간창을 만료시킨다. */
+    @BeforeEach
+    void expirePreviousLoginAttempts() {
+        LOGIN_ATTEMPT_CLOCK.addAndGet(Duration.ofMinutes(6).toNanos());
+    }
 
     @Test
     void rotatesSessionAndTokenAndRequiresLogoutBeforeSwitchingAccounts() {
@@ -156,7 +173,8 @@ class MemberLoginIntegrationTest {
         var second = CompletableFuture.supplyAsync(() ->
                 login(session, "concurrentsecond", PASSWORD).expectBody().returnResult());
         var results = java.util.List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
-        assertThat(results).filteredOn(result -> result.getStatus().value() == 200).hasSize(1)
+        assertThat(results).as("concurrent login statuses: %s", results.stream().map(result -> result.getStatus()).toList())
+                .filteredOn(result -> result.getStatus().value() == 200).hasSize(1)
                 .allSatisfy(result -> assertThat(result.getResponseCookies().getFirst("SESSION")).isNotNull());
         assertThat(results).filteredOn(result -> result.getStatus().value() != 200).hasSize(1)
                 .allSatisfy(result -> {
@@ -390,6 +408,7 @@ class MemberLoginIntegrationTest {
                 .expectHeader().valueEquals(HttpHeaders.LOCATION, location)
                 .expectBody(BidReceipt.class).isEqualTo(receipt);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
+        assertSingleListedBid(bidder.session(), receipt);
 
         placeBid(other.session(), auction, UUID.randomUUID(), 600);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
@@ -405,6 +424,101 @@ class MemberLoginIntegrationTest {
         setAuctionTime(auction, true);
         assertThat(settlement.settle(auctionId(auction)).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
+        assertSingleListedBid(bidder.session(), receipt);
+    }
+
+    /** 동률과 마이크로초 차이를 넘는 페이지에서도 세션 회원의 입찰만 읽는다. */
+    @Test
+    void myBidsPagesByTimestampAndNumericIdWithinTheSessionMember() {
+        var seller = signedInMember("bidlistseller");
+        var owner = signedInMember("bidlistowner");
+        var other = signedInMember("bidlistother");
+        long auction = auctionId(register(seller.session(), item(seller.id())));
+        myBids(owner.session(), "/me/bids").exchange().expectStatus().isOk()
+                .expectBody().json("{\"items\":[],\"nextCursor\":null}", JsonCompareMode.STRICT);
+
+        var time = OffsetDateTime.parse("2026-11-21T05:00:00.123456Z");
+        long newer = insertBidHistory(auction, owner.id(), time.plusNanos(1_000));
+        long tiedFirst = insertBidHistory(auction, owner.id(), time);
+        long otherFirst = insertBidHistory(auction, other.id(), time);
+        long tiedSecond = insertBidHistory(auction, owner.id(), time);
+        long older = insertBidHistory(auction, owner.id(), time.minusNanos(1_000));
+        insertBidHistory(auction, other.id(), time.minusSeconds(1));
+
+        var first = readBidPage(myBids(owner.session(), "/me/bids?limit=02")
+                .header("X-Member-Id", Long.toString(other.id())).exchange());
+        assertThat(first.items()).extracting(ListedBid::bidId)
+                .containsExactly(Long.toString(newer), Long.toString(tiedSecond));
+        assertThat(first.items()).extracting(ListedBid::acceptedAt)
+                .containsExactly(time.plusNanos(1_000).toInstant().toString(), time.toInstant().toString());
+        assertThat(first.nextCursor()).isNotBlank();
+        var next = readBidPage(myBids(owner.session(), "/me/bids?limit=2&cursor=" + first.nextCursor()).exchange());
+        assertThat(next.items()).extracting(ListedBid::bidId)
+                .containsExactly(Long.toString(tiedFirst), Long.toString(older));
+        assertThat(next.nextCursor()).isNull();
+
+        var foreign = readBidPage(myBids(other.session(), "/me/bids?limit=1").exchange());
+        assertThat(foreign.items()).extracting(ListedBid::bidId).containsExactly(Long.toString(otherFirst));
+        assertThat(foreign.nextCursor()).isNotBlank();
+        var afterForeign = readBidPage(myBids(owner.session(), "/me/bids?cursor=" + foreign.nextCursor()).exchange());
+        assertThat(afterForeign.items()).extracting(ListedBid::bidId)
+                .containsExactly(Long.toString(tiedFirst), Long.toString(older));
+    }
+
+    /** 인증을 먼저 적용한 뒤 기본·최대 페이지 크기와 최종 커서를 확인한다. */
+    @Test
+    void myBidsEnforcesAuthenticationAndPageLimits() {
+        assertAuthRequired(client().get().uri("/me/bids?limit=0").exchange());
+        var seller = signedInMember("bidlimitsseller");
+        var bidder = signedInMember("bidlimitsbidder");
+        long auction = auctionId(register(seller.session(), item(seller.id())));
+        db.sql("""
+                INSERT INTO bids (auction_id, bidder_id, amount, accepted_at)
+                SELECT :auction, :bidder, 500, now() - n * interval '1 second'
+                FROM generate_series(1, 101) AS n
+                """).bind("auction", auction).bind("bidder", bidder.id()).fetch().rowsUpdated().block(WAIT);
+        var first = readBidPage(myBids(bidder.session(), "/me/bids").exchange());
+        assertThat(first.items()).hasSize(20);
+        assertThat(first.nextCursor()).isNotBlank();
+        var max = readBidPage(myBids(bidder.session(), "/me/bids?limit=100").exchange());
+        assertThat(max.items()).hasSize(100);
+        assertThat(max.nextCursor()).isNotBlank();
+        var last = readBidPage(myBids(bidder.session(), "/me/bids?limit=100&cursor=" + max.nextCursor()).exchange());
+        assertThat(last.items()).hasSize(1);
+        assertThat(last.nextCursor()).isNull();
+
+        var clock = sessions.getClock();
+        try {
+            sessions.setClock(java.time.Clock.fixed(Instant.now().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
+            assertAuthRequired(myBids(bidder.session(), "/me/bids?cursor=invalid").exchange());
+        } finally {
+            sessions.setClock(clock);
+        }
+    }
+
+    private long insertBidHistory(long auction, long member, OffsetDateTime acceptedAt) {
+        return db.sql("""
+                INSERT INTO bids (auction_id, bidder_id, amount, accepted_at)
+                VALUES (:auction, :member, 500, :acceptedAt) RETURNING id
+                """).bind("auction", auction).bind("member", member).bind("acceptedAt", acceptedAt)
+                .map(row -> row.get("id", Long.class)).one().block(WAIT);
+    }
+
+    private WebTestClient.RequestHeadersSpec<?> myBids(Csrf session, String uri) {
+        return client().get().uri(uri).cookie("SESSION", session.cookie());
+    }
+
+    private static MyBidsPage readBidPage(WebTestClient.ResponseSpec response) {
+        return Objects.requireNonNull(response.expectStatus().isOk()
+                .expectHeader().contentType(MediaType.APPLICATION_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody(MyBidsPage.class).returnResult().getResponseBody());
+    }
+
+    private void assertSingleListedBid(Csrf session, BidReceipt receipt) {
+        myBids(session, "/me/bids").exchange().expectStatus().isOk().expectBody().json("""
+                {"items":[%s],"nextCursor":null}
+                """.formatted(bidDetailJson(receipt)), JsonCompareMode.STRICT);
     }
 
     /** 인증 우선순위와 두 ID의 검증, 미지원 쿼리 이름의 중복 제거를 실제 HTTP 경로에서 확인한다. */
@@ -456,10 +570,13 @@ class MemberLoginIntegrationTest {
         response.expectStatus().isOk()
                 .expectHeader().contentType(MediaType.APPLICATION_JSON)
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
-                .expectBody().json("""
-                        {"auctionId":"%s","bidId":"%s","amount":%d,"acceptedAt":"%s"}
-                        """.formatted(receipt.auctionId(), receipt.bidId(), receipt.amount(), receipt.acceptedAt()),
-                        JsonCompareMode.STRICT);
+                .expectBody().json(bidDetailJson(receipt), JsonCompareMode.STRICT);
+    }
+
+    private static String bidDetailJson(BidReceipt receipt) {
+        return """
+                {"auctionId":"%s","bidId":"%s","amount":%d,"acceptedAt":"%s"}
+                """.formatted(receipt.auctionId(), receipt.bidId(), receipt.amount(), receipt.acceptedAt());
     }
 
     private static void assertBidNotFound(WebTestClient.ResponseSpec response) {
@@ -607,5 +724,11 @@ class MemberLoginIntegrationTest {
     }
 
     private record BidReceipt(String auctionId, String bidId, UUID requestId, long amount, String acceptedAt) {
+    }
+
+    private record MyBidsPage(java.util.List<ListedBid> items, String nextCursor) {
+    }
+
+    private record ListedBid(String bidId, String auctionId, long amount, String acceptedAt) {
     }
 }
