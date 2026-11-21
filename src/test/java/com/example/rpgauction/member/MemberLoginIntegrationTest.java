@@ -25,6 +25,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.server.session.InMemoryWebSessionStore;
 import org.testcontainers.junit.jupiter.Container;
@@ -87,6 +88,7 @@ class MemberLoginIntegrationTest {
         var bidder = csrf(null);
         String bidderId = signup(bidder, "auctionbidder");
         bidder = csrf(loginCookie(bidder, "auctionbidder", bidderId));
+        assertWallet(wallet(bidder.cookie()).exchange(), 1000, 0, 1000);
 
         String cancellable = register(seller, item(Long.parseLong(sellerId)));
         problem(post(bidder, cancellable + "/cancel").header("X-Member-Id", sellerId).exchange(),
@@ -103,6 +105,7 @@ class MemberLoginIntegrationTest {
         post(bidder, open + "/bids").header("X-Member-Id", sellerId).contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(Map.of("requestId", UUID.randomUUID(), "amount", 500))
                 .exchange().expectStatus().isCreated();
+        assertWallet(wallet(bidder.cookie()).exchange(), 500, 500, 1000);
         assertThat(db.sql("SELECT bidder_id FROM bids WHERE auction_id = :id").bind("id", auction)
                 .map((row, meta) -> row.get(0, Long.class)).one().block(WAIT)).isEqualTo(Long.parseLong(bidderId));
         client().get().uri(open).exchange().expectStatus().isOk();
@@ -183,8 +186,8 @@ class MemberLoginIntegrationTest {
 
     @Test
     void inventoryScopesEveryPageToTheSessionMemberAndSortsNumericIds() {
-        var first = inventoryMember("inventoryfirst");
-        var second = inventoryMember("inventorysecond");
+        var first = signedInMember("inventoryfirst");
+        var second = signedInMember("inventorysecond");
         inventory(first.session(), "/me/items").expectStatus().isOk()
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
                 .expectBody().json("{\"items\":[],\"nextCursor\":null}");
@@ -214,7 +217,7 @@ class MemberLoginIntegrationTest {
     void inventoryValidatesPageInputsOnlyAfterAuthentication() {
         problem(client().get().uri("/me/items?limit=broken").header("X-Member-Id", "1").exchange(),
                 401, "AUTH_REQUIRED");
-        var session = inventoryMember("inventoryvalidate").session();
+        var session = signedInMember("inventoryvalidate").session();
         inventoryError(session, "/me/items?limit=", "limit", "INVALID_INTEGER");
         inventoryError(session, "/me/items?limit=101", "limit", "OUT_OF_RANGE");
         inventoryError(session, "/me/items?limit=1&limit=2", "limit", "DUPLICATE_PARAMETER");
@@ -238,8 +241,8 @@ class MemberLoginIntegrationTest {
 
     @Test
     void inventoryTracksHoldingAndOwnershipThroughCancellationAndSettlement() {
-        var seller = inventoryMember("inventoryseller");
-        var buyer = inventoryMember("inventorybuyer");
+        var seller = signedInMember("inventoryseller");
+        var buyer = signedInMember("inventorybuyer");
         long item = item(seller.id());
 
         String cancelled = register(seller.session(), item);
@@ -267,10 +270,107 @@ class MemberLoginIntegrationTest {
         assertAvailable(buyer.session(), item);
     }
 
-    private InventoryMember inventoryMember(String loginId) {
+    /** 가입 보너스, 정상적인 0 Gold와 헤더로 조회 대상을 바꿀 수 없는지 실제 세션으로 검증한다. */
+    @Test
+    void walletReadsOnlySessionMemberAndReturnsAZeroBalance() {
+        var first = signedInMember("walletfirst");
+        var second = signedInMember("walletsecond");
+        assertWallet(wallet(first.session().cookie()).exchange(), 1000, 0, 1000);
+
+        // 두 지갑의 잔액을 구분할 수 있도록 테스트에서 둘째 회원의 가입 보너스를 첫째에게 옮긴다.
+        assertThat(db.sql("""
+                UPDATE wallets
+                SET available_gold = available_gold + CASE WHEN member_id = :first THEN 1000 ELSE -1000 END
+                WHERE member_id IN (:first, :second)
+                """).bind("first", first.id()).bind("second", second.id())
+                .fetch().rowsUpdated().block(WAIT)).isEqualTo(2);
+
+        assertWallet(wallet(first.session().cookie()).header("X-Member-Id", Long.toString(second.id())).exchange(),
+                2000, 0, 2000);
+        assertWallet(wallet(second.session().cookie()).header("X-Member-Id", Long.toString(first.id())).exchange(),
+                0, 0, 0);
+    }
+
+    /** 익명·만료 요청은 먼저 인증에서 거절하고, 인증된 요청은 미지원 쿼리 이름별로 오류를 반환한다. */
+    @Test
+    void walletValidatesQueryOnlyAfterAuthentication() {
+        String uri = "/me/wallet?memberId=1&memberId=2&ownerId=";
+        assertWalletAuthRequired(client().get().uri(uri).header("X-Member-Id", "1").exchange());
+
+        var member = signedInMember("walletvalidation");
+        client().get().uri(uri).cookie("SESSION", member.session().cookie()).exchange().expectStatus().isBadRequest()
+                .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectHeader().doesNotExist(HttpHeaders.RETRY_AFTER)
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("WALLET_QUERY_INVALID_REQUEST")
+                .jsonPath("$.retryable").isEqualTo(false)
+                .jsonPath("$.errors.length()").isEqualTo(2)
+                .jsonPath("$.errors[?(@.field == 'memberId')].code").isEqualTo("UNKNOWN_PARAMETER")
+                .jsonPath("$.errors[?(@.field == 'ownerId')].code").isEqualTo("UNKNOWN_PARAMETER")
+                .jsonPath("$.requestId").doesNotHaveJsonPath();
+
+        var clock = sessions.getClock();
+        try {
+            sessions.setClock(java.time.Clock.fixed(Instant.now().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
+            assertWalletAuthRequired(client().get().uri(uri).cookie("SESSION", member.session().cookie()).exchange());
+        } finally {
+            sessions.setClock(clock);
+        }
+    }
+
+    /** 가입 지갑을 테스트 DB에서 제거해 빈 조회가 0 Gold가 아닌 일반 500으로 응답하는지 확인한다. */
+    @Test
+    void walletTreatsMissingRowAsInternalFailure() {
+        var member = signedInMember("walletmissing");
+        assertThat(db.sql("""
+                WITH removed AS (
+                    DELETE FROM wallets WHERE member_id = :memberId RETURNING available_gold, reserved_gold
+                )
+                UPDATE gold_supply
+                SET outstanding_gold = outstanding_gold - removed.available_gold - removed.reserved_gold
+                FROM removed WHERE gold_supply.id = 1
+                """).bind("memberId", member.id()).fetch().rowsUpdated().block(WAIT)).isEqualTo(1);
+
+        wallet(member.session().cookie()).exchange().expectStatus().isEqualTo(500)
+                .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectHeader().doesNotExist(HttpHeaders.RETRY_AFTER)
+                .expectBody()
+                .jsonPath("$.title").isNotEmpty()
+                .jsonPath("$.status").isEqualTo(500)
+                .jsonPath("$.code").isEqualTo("WALLET_QUERY_FAILED")
+                .jsonPath("$.detail").isEqualTo("지갑을 조회할 수 없습니다.")
+                .jsonPath("$.retryable").isEqualTo(false)
+                .jsonPath("$.errors").doesNotHaveJsonPath()
+                .jsonPath("$.requestId").doesNotHaveJsonPath();
+    }
+
+    private WebTestClient.RequestHeadersSpec<?> wallet(String cookie) {
+        return client().get().uri("/me/wallet").cookie("SESSION", cookie);
+    }
+
+    private static void assertWallet(WebTestClient.ResponseSpec response, int available, int reserved, int total) {
+        response.expectStatus().isOk().expectHeader().contentType(MediaType.APPLICATION_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().json("""
+                        {"availableGold":%d,"reservedGold":%d,"totalGold":%d}
+                        """.formatted(available, reserved, total), JsonCompareMode.STRICT);
+    }
+
+    private static void assertWalletAuthRequired(WebTestClient.ResponseSpec response) {
+        response.expectStatus().isUnauthorized().expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody()
+                .jsonPath("$.code").isEqualTo("AUTH_REQUIRED")
+                .jsonPath("$.retryable").isEqualTo(false)
+                .jsonPath("$.errors").doesNotHaveJsonPath();
+    }
+
+    private SignedInMember signedInMember(String loginId) {
         var anonymous = csrf(null);
         String id = signup(anonymous, loginId);
-        return new InventoryMember(Long.parseLong(id), csrf(loginCookie(anonymous, loginId, id)));
+        return new SignedInMember(Long.parseLong(id), csrf(loginCookie(anonymous, loginId, id)));
     }
 
     private WebTestClient.ResponseSpec inventory(Csrf session, String uri) {
@@ -318,7 +418,7 @@ class MemberLoginIntegrationTest {
         });
     }
 
-    private record InventoryMember(long id, Csrf session) {
+    private record SignedInMember(long id, Csrf session) {
     }
 
     private record InventoryPage(java.util.List<InventoryItem> items, String nextCursor) {
