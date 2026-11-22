@@ -30,6 +30,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /** 익명 경매 GET의 입력을 검증하고, PostgreSQL 조회 결과에서 공개 필드와 다음 페이지 위치를 구성한다. */
@@ -89,7 +90,7 @@ class AuctionQueryController {
         }
         int pageSize = limit;
         // 한 건을 더 읽어 추가 페이지가 있는지 확인한다. 응답에는 요청한 크기만큼만 담는다.
-        return store.list(phase, pageSize + 1, position).collectList()
+        return Flux.defer(() -> store.list(phase, pageSize + 1, position)).collectList()
                 .<ResponseEntity<?>>map(rows -> success(page(rows, phase, pageSize)))
                 .timeout(QUERY_TIMEOUT)
                 .onErrorResume(this::queryError);
@@ -102,7 +103,7 @@ class AuctionQueryController {
         if (id == null) {
             return invalid("auctionId", "INVALID_ID");
         }
-        return store.find(id)
+        return Mono.defer(() -> store.find(id))
                 .<ResponseEntity<?>>map(auction -> {
                     var body = summary(auction);
                     body.put("listedAt", auction.listedAt().toString());

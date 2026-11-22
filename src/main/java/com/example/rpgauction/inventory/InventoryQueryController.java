@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /** 서버 Principal 확인 → 페이지 검증 → 본인 소유 조회 → 보관 상태와 다음 커서 반환 순서로 처리한다. */
@@ -81,7 +82,8 @@ class InventoryQueryController {
             return invalid("cursor", "INVALID_CURSOR");
         }
         int pageSize = limit;
-        return store.findOwned(memberId, after, pageSize + 1).collectList()
+        // 쿼리 준비부터 마지막 행 수신까지 같은 시한과 오류 응답 계약을 적용한다.
+        return Flux.defer(() -> store.findOwned(memberId, after, pageSize + 1)).collectList()
                 .<ResponseEntity<?>>map(rows -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
                         .body(page(rows, pageSize)))
                 .timeout(QUERY_TIMEOUT)

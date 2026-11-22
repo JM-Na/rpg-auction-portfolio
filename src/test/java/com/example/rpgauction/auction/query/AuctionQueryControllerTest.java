@@ -12,6 +12,7 @@ import com.example.rpgauction.auction.query.AuctionQueryStore.Phase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.reactive.server.WebTestClient;
@@ -114,6 +115,20 @@ class AuctionQueryControllerTest {
                 .jsonPath("$.code").isEqualTo("AUCTION_QUERY_FAILED")
                 .jsonPath("$.status").isEqualTo(500)
                 .jsonPath("$.detail").isEqualTo("경매를 조회할 수 없습니다.")
+                .jsonPath("$.retryable").isEqualTo(false);
+    }
+
+    /** 목록과 상세 모두 쿼리를 준비하다 발생한 예외에도 같은 공개 오류 계약을 사용한다. */
+    @ParameterizedTest
+    @ValueSource(strings = {"/auctions", "/auctions/1"})
+    void querySetupFailureReturnsGenericProblem(String uri) {
+        when(store.list(Phase.BIDDING, 21, null)).thenThrow(new IllegalStateException("query setup failed"));
+        when(store.find(1)).thenThrow(new IllegalStateException("query setup failed"));
+
+        client.get().uri(uri).exchange().expectStatus().isEqualTo(500)
+                .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().jsonPath("$.code").isEqualTo("AUCTION_QUERY_FAILED")
                 .jsonPath("$.retryable").isEqualTo(false);
     }
 }

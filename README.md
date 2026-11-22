@@ -1,6 +1,27 @@
-# rpg-auction
+# RPG Auction
 
-Spring WebFlux, R2DBC, PostgreSQL로 개발하는 RPG 아이템 경매장 백엔드입니다. 가상의 아이템과 Gold를 사용합니다.
+가상의 아이템을 Gold로 거래하는 경매장 백엔드를 개발하고 있습니다. 현재 판매자의 경매 등록·취소, 입찰자의 입찰, 마감 후 자동 정산까지 동작합니다. 같은 지갑으로 두 경매에 동시에 입찰하거나 성공 응답을 받기 전에 같은 요청을 다시 보내도 Gold와 거래 기록이 일치해야 합니다.
+
+## 핵심 설계와 검증
+
+| 거래에서 지켜야 할 조건 | 구현과 검증 |
+| --- | --- |
+| 여러 경매에서 같은 Gold를 두 번 쓸 수 없어야 합니다. | 입찰은 경매를 먼저 잠그고 필요한 지갑을 회원 ID 순서로 잠급니다. 가용 700 Gold로 500과 400을 동시에 입찰하면 하나만 성공하는지 PostgreSQL에서 확인합니다. [요청부터 커밋까지](docs/bid-request-flow.md) · [입찰 통합 테스트](src/test/java/com/example/rpgauction/bidding/BidServiceIntegrationTest.java) |
+| 응답을 잃어도 같은 입찰이 두 번 기록되면 안 됩니다. | 회원·경매·요청 ID로 확정 결과를 저장합니다. 같은 금액으로 다시 요청하면 같은 결과를 돌려주고, 성공한 입찰은 같은 `Location`에서 조회할 수 있습니다. [입찰 요구사항](docs/bidding-requirements.md) · [입찰 상세 계약](docs/bid-detail-query-api.md) |
+| 낙찰 대금과 아이템 소유권은 함께 이전해야 합니다. | 정산은 낙찰자의 예약 Gold 차감, 판매자 지급, 아이템 이전과 경매 종료를 한 트랜잭션에서 커밋합니다. 중간 쓰기가 실패하면 전부 롤백되는지 검증합니다. [DB 설계](docs/bidding-db-design.md) · [정산 통합 테스트](src/test/java/com/example/rpgauction/auction/AuctionSettlementIntegrationTest.java) |
+
+현재 실행 단위는 앱 한 개와 PostgreSQL입니다. Spring WebFlux가 HTTP 요청을 받고, 서비스가 R2DBC 트랜잭션을 구성합니다. 저장소에서는 `DatabaseClient`로 PostgreSQL의 행 락과 조건부 갱신을 SQL에 명시합니다. Flyway는 앱 시작 시 JDBC로 같은 DB의 스키마를 갱신합니다.
+
+## 구현된 API
+
+| 사용 목적 | 경로 | 계약 |
+| --- | --- | --- |
+| 공개 경매 탐색 | `GET /auctions`, `GET /auctions/{auctionId}` | 기본 목록은 입찰 가능 시간인 경매를 마감 임박순으로 보여줍니다. [경매 조회](docs/auction-query-api.md) |
+| 회원 가입과 로그인 | `GET /auth/csrf`, `POST /members`, `POST /auth/login`, `POST /auth/logout` | Spring Security 세션을 앱 메모리에 저장합니다. 30분 동안 활동이 없거나 앱을 재시작하면 다시 로그인해야 합니다. [인증·CSRF](docs/member-auth-design.md) |
+| 판매와 입찰 | `POST /auctions`, `POST /auctions/{auctionId}/cancel`, `POST /auctions/{auctionId}/bids` | 인증된 회원의 CSRF 토큰이 필요합니다. 등록 후 5분간 판매자가 취소할 수 있고, 이후 12시간 또는 24시간 동안 입찰을 받습니다. [경매 쓰기 계약](docs/bidding-requirements.md) |
+| 내 자산과 입찰 기록 | `GET /me/items`, `GET /me/wallet`, `GET /me/bids`, `GET /auctions/{auctionId}/bids/{bidId}` | 서버 세션의 회원 ID로 본인 데이터를 조회합니다. [인벤토리](docs/inventory-query-api.md) · [지갑](docs/wallet-query-api.md) · [입찰 내역](docs/my-bids-query-api.md) · [입찰 상세](docs/bid-detail-query-api.md) |
+
+## 로컬 실행
 
 Java 21과 Docker Compose를 준비한 뒤, Windows PowerShell에서 PostgreSQL과 앱을 시작합니다.
 
@@ -9,30 +30,43 @@ docker compose up -d --wait
 .\gradlew.bat bootRun
 ```
 
-Spring Boot가 시작될 때 Flyway는 JDBC로 같은 PostgreSQL에 연결해 미적용 스키마 변경을 실행합니다. 앱의 평소 DB 접근에는 R2DBC를 사용합니다. 첫 SQL은 [V1__create_auction_schema.sql](src/main/resources/db/migration/V1__create_auction_schema.sql)입니다.
+Linux와 macOS에서는 같은 Compose 명령을 실행한 뒤 `bash ./gradlew bootRun`으로 앱을 시작합니다.
 
-새 PowerShell에서 적용 이력과 초기 행을 확인합니다.
+새 PowerShell에서 공개 목록을 조회합니다. 새 DB의 첫 응답은 `{"items":[],"nextCursor":null}`입니다.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8080/auctions | ConvertTo-Json
+```
+
+기본 개발 DB에 적용된 스키마 버전과 전체 Gold 발행량도 확인할 수 있습니다.
 
 ```powershell
 docker compose exec -T postgres psql -U rpg_auction -d rpg_auction -c "SELECT version, description, success FROM flyway_schema_history ORDER BY installed_rank;"
 docker compose exec -T postgres psql -U rpg_auction -d rpg_auction -c "SELECT id, outstanding_gold FROM gold_supply;"
 ```
 
-`version = 1`, `success = t`가 표시되면 V1이 적용된 것입니다. 새 DB에서 `gold_supply`의 초기 행은 `(1, 0)`입니다. 다음 스키마 변경은 새 버전 SQL 파일(예: `V2__add_due_auction_index.sql`)을 추가합니다.
+새 DB에서는 버전별 `success`가 모두 `t`이고, 가입 전 `gold_supply`의 초기 행은 `(1, 0)`입니다. 스키마 변경과 인덱스는 버전 순으로 확인할 수 있습니다. [Flyway 마이그레이션](src/main/resources/db/migration)
 
 로컬 기본 DB는 `127.0.0.1:5432/rpg_auction`입니다. DB 주소를 변경할 때는 `R2DBC_URL`과 `FLYWAY_URL`을 모두 같은 DB로 지정합니다. JDBC 주소는 `jdbc:postgresql://`, R2DBC 주소는 `r2dbc:postgresql://`로 시작합니다. 계정은 `R2DBC_USERNAME`, `R2DBC_PASSWORD`로 지정할 수 있고, 마이그레이션 전용 계정이 필요하면 `FLYWAY_USER`, `FLYWAY_PASSWORD`를 사용합니다.
 
-### 테스트에서 마이그레이션 확인
+## 빌드와 테스트
 
-Docker가 실행 중일 때 다음 명령을 실행합니다. Testcontainers가 별도 PostgreSQL 17을 시작하고 Flyway와 R2DBC를 모두 그 컨테이너에 연결합니다. Compose DB를 미리 시작할 필요는 없습니다.
+Java 21과 실행 중인 Docker 엔진이 필요합니다. 전체 빌드에는 WebTestClient HTTP 테스트와 Testcontainers의 PostgreSQL 17 통합 테스트가 포함됩니다. 테스트가 자체 DB를 시작하므로 기본 개발 DB가 꺼져 있어도 실행할 수 있습니다.
 
 ```powershell
-.\gradlew.bat test --tests "*PostgresConnectionTest"
+.\gradlew.bat --no-daemon build
 ```
 
-테스트는 R2DBC로 `SELECT 1`, V1 적용 이력, `gold_supply` 초기값을 확인합니다. 중복 `OPEN` 경매, 처리 시각 없는 마감, 다른 회원의 입찰을 가리키는 성공 결과도 PostgreSQL이 거절하는지 확인합니다. 전체 빌드는 `.\gradlew.bat build`로 실행합니다.
+Linux와 macOS에서는 `bash ./gradlew --no-daemon build`를 사용합니다. 연결과 스키마 제약만 확인하려면 `build` 대신 `test --tests "*PostgresConnectionTest"`를 실행합니다.
 
-- [개발 워크플로](docs/development-workflow.md)에서 GitHub 이슈, Git, PR, CI 규칙과 최초 GitHub 설정을 확인할 수 있습니다.
-- [입찰 요구사항](docs/bidding-requirements.md)에는 합의된 동작과 DB 설계에서 결정할 사항을 기록합니다.
-- [ERD·DB 쓰기 경로](docs/bidding-db-design.md)에서 테이블 구조와 트랜잭션 설계를 확인할 수 있습니다.
-- [에이전트 작업 규칙](AGENTS.md)은 사용자와 AI의 협업 범위를 정의합니다.
+### 로컬 경매 시나리오 검증
+
+Java 21과 Docker Desktop의 로컬 Linux 엔진을 준비한 뒤, 저장소 루트에서 실행합니다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-local-auction.ps1
+```
+
+전용 Compose DB와 임시 앱으로 회원 가입, 샘플 아이템 등록, 입찰, 정산을 확인합니다. DB 포트는 `15432`, 앱 포트는 `18081`이며 둘 다 루프백에 바인딩됩니다. 실행 결과에 경매·입찰·아이템 ID가 표시됩니다. 앱은 종료하고 전용 DB와 이전 실행 결과는 보존합니다. [로컬 경매 시나리오](docs/local-auction-scenario.md)
+
+개발은 이슈 단위로 진행하며 PR에서 전체 빌드와 테스트를 실행합니다. [개발 워크플로](docs/development-workflow.md) · [에이전트 작업 규칙](AGENTS.md)

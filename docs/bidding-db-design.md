@@ -1,10 +1,12 @@
-# 입찰 ERD 및 DB 쓰기 경로 초안
+# 입찰 ERD 및 DB 쓰기 경로
 
-검토용 초안 · [이슈 #1](https://github.com/JM-Na/rpg-auction/issues/1) · [등록 이슈 #7](https://github.com/JM-Na/rpg-auction/issues/7) · [취소 이슈 #9](https://github.com/JM-Na/rpg-auction/issues/9) · [마감·정산 이슈 #11](https://github.com/JM-Na/rpg-auction/issues/11) · [입찰 요구사항](bidding-requirements.md)
+[DB 설계 이슈 #1](https://github.com/JM-Na/rpg-auction/issues/1) · [등록 이슈 #7](https://github.com/JM-Na/rpg-auction/issues/7) · [취소 이슈 #9](https://github.com/JM-Na/rpg-auction/issues/9) · [마감·정산 이슈 #11](https://github.com/JM-Na/rpg-auction/issues/11) · [입찰 요구사항](bidding-requirements.md)
 
 Gold 보존, 입찰 변경의 원자성, 확정 거절의 저장, 멱등성 키 범위는 기존 합의를 따른다. **마감과 정산은 한 트랜잭션**에서 처리하고, **신규 입찰은 필요한 락을 모두 얻은 뒤의 DB 시각**으로 판정한다. **등록 후 5분간 판매자만 취소할 수 있으며**, 입찰 기간은 유예가 끝나는 시점부터 시작한다. 아이템 보관, 회원·지갑 동시 생성, 멱등성 복합 FK, Gold의 타입과 한도, 트랜잭션 격리 수준과 락 기준은 확정 사항이다. 미결정 항목은 아래에 따로 표시한다.
 
 ## ERD 후보
+
+아래는 초기 설계에서 채택한 경매 거래 테이블과 V2에서 추가한 등록 요청 키다. 회원 인증에 사용하는 V4의 자격 증명 테이블은 회원 설계에서 설명한다. [자격 증명 저장 구조](member-auth-design.md#자격-증명-저장-구조)
 
 ```mermaid
 erDiagram
@@ -74,30 +76,30 @@ erDiagram
     }
 ```
 
-| 테이블 | 역할 및 제약 후보 |
+| 테이블 | 역할 및 제약 |
 | --- | --- |
-| `members` | 경매에 참여하는 회원의 기준 테이블. 첫 마이그레이션의 `id`는 `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`로 확정한다. 판매자·입찰자·아이템 소유자 및 지갑과 멱등성 요청은 이 ID를 참조한다. 표시 이름과 생성 시각은 기본 필드 후보다. 이메일, 로그인 ID와 가입 중복을 판별할 키는 인증 설계에서 결정한다. |
+| `members` | 표시 이름과 생성 시각을 저장한다. 판매자·입찰자·아이템 소유자, 지갑과 멱등성 요청은 내부 회원 ID인 `members.id`를 참조한다. 가입 중복은 정규화한 `member_credentials.login_id`의 유일 제약으로 판별한다. |
 | `wallets` | `member_id`를 PK이자 FK로 써서 회원당 지갑을 최대 하나로 제한한다. 회원과 지갑을 같은 트랜잭션에서 생성한다. `available_gold`와 `reserved_gold`는 각각 0 이상이며, 가입 시 예약 잔액은 0이고 가용 잔액은 보너스 지급 여부에 따라 1,000 또는 0이다. |
 | `gold_supply` | 시스템의 전체 보유량을 추적하는 단일 행이다. `id = 1` 제약과 PK로 행을 하나로 제한하고, 빈 DB에는 초기값 0으로 생성한다. `outstanding_gold`는 전체 지갑의 가용·예약 Gold 합과 일치해야 하며, `NOT NULL`과 `CHECK`로 0 이상 `10^15` 이하로 제한한다. |
 | `auctions` | 판매자(`seller_id → members.id`), 등록 아이템(`item_id → item_instances.id`), 시작가(`starting_bid_gold`, 필수), 상태, 등록·입찰 시작·마감 예정 시각, 마감·취소 처리 시각(`finalized_at`), 현재 최고 입찰을 담는다. 시작가는 `1 <= starting_bid_gold <= 1000000000`이다. 아이템당 `OPEN` 경매는 최대 하나이며 종료된 경매 이력은 여러 건일 수 있다. `listed_at < starts_at < ends_at`를 보장한다. `finalized_at`은 `OPEN`이면 NULL, `CLOSED` 또는 `CANCELLED`이면 필수다. 첫 입찰 전 `current_bid_id`는 NULL이다. `(id, current_bid_id)`가 `bids(auction_id, id)`를 참조한다. |
-| `item_definitions` | 아이템 종류의 공통 정보와 고유 코드·이름을 담는 후보. 같은 종류의 검 여러 개가 정의 하나를 참조한다. |
+| `item_definitions` | 아이템 종류별로 고유 코드와 이름을 저장한다. 같은 종류의 검 여러 개가 정의 하나를 참조한다. |
 | `item_instances` | 실제 소유·경매 등록 단위인 개별 아이템이다. 종류는 `item_definition_id`, 소유자는 `owner_member_id`로 참조한다. 보관 여부는 해당 아이템의 `OPEN` 경매 존재로 판정한다. 소유자는 낙찰 정산 전까지 판매자로 유지한다. |
 | `bids` | 성공한 입찰의 이력을 추가한다. `bidder_id`는 `members.id`를 참조하고 금액은 `1 <= amount <= 1000000000`이다. 최고 입찰 참조용 `UNIQUE (auction_id, id)`, 멱등성 결과 참조용 `UNIQUE (auction_id, bidder_id, id)`를 둔다. |
 | `bid_requests` | PK는 `(member_id, auction_id, request_id)`이고 `request_id`는 `UUID`다. `member_id`는 요구사항의 `userId`에 해당한다. 성공 결과의 `(auction_id, member_id, bid_id)`는 `bids(auction_id, bidder_id, id)`를 참조한다. `outcome`은 필수이고, 성공일 때만 `bid_id`가 있도록 `CHECK`하며 NULL이 아닌 `bid_id`에는 유일성을 둔다. 거절은 사유를 기록한다. 같은 키의 다른 금액은 기존 결과를 덮어쓰지 않는다. |
 
-`auctions(item_id) WHERE status = 'OPEN'` 부분 유일 인덱스로 아이템이 두 경매에 동시에 보관되는 것을 DB에서 막는다. 유예 중인 경매와 마감 시각이 지났으나 정산이 커밋되지 않은 경매도 `OPEN`에 포함된다. 보관 상태를 아이템에 따로 저장하지 않는다. 등록용 `registration_request_id UUID`와 `UNIQUE (seller_id, registration_request_id)`는 후속 Flyway 마이그레이션에 추가한다. 이미 적용된 V1은 유지한다.
+`auctions(item_id) WHERE status = 'OPEN'` 부분 유일 인덱스로 아이템이 두 경매에 동시에 보관되는 것을 DB에서 막는다. 유예 중인 경매와 마감 시각이 지났으나 정산이 커밋되지 않은 경매도 `OPEN`에 포함된다. 보관 상태를 아이템에 따로 저장하지 않는다. V2는 등록용 `registration_request_id UUID`와 `UNIQUE (seller_id, registration_request_id)`를 추가했다.
 
 ### 추가 테이블을 검토할 조건
 
 | 테이블 후보 | 도입 기준 |
 | --- | --- |
 | `gold_movements` | 초기 지급·예약·해제·정산 등 Gold 변동 이력을 조회하거나 잔액을 대사해야 할 때 검토한다. 도입한다면 지갑과 원장 기록을 같은 트랜잭션에 쓴다. |
-| `auction_settlements` | 수수료, 여러 지급 항목, 별도 정산 영수증이 필요할 때 검토한다. 현재 후보에서 단일 낙찰 결과의 상태·구매자·판매자·금액은 마감된 경매와 최고 입찰 이력으로 확인할 수 있다. |
+| `auction_settlements` | 수수료, 여러 지급 항목, 별도 정산 영수증이 필요할 때 검토한다. 현재는 마감된 경매와 최고 입찰 이력에서 상태·구매자·판매자·금액을 확인할 수 있다. |
 | `inventory_slots` 또는 별도 예약 테이블 | 보관함·슬롯·수량 등 위치 모델이 필요하면 인벤토리 테이블을, 경매 외의 예약이나 별도 예약 수명 주기가 필요하면 예약 테이블을 검토한다. 지금은 아이템 소유권과 `OPEN` 경매, 지갑과 최고 입찰로 표현한다. |
 
 이 후보들은 현재 쓰기 경로의 필수 테이블로 포함하지 않는다. 회원 정보와 아이템 종류는 참조의 기준이고, 입찰과 마감에서는 지갑·경매·입찰·요청 기록·개별 아이템이 변경 대상이다.
 
-최고가와 최고 입찰자는 `current_bid_id`가 가리키는 불변의 `bids` 행에서 읽는다. 별도 예약 행을 두지 않는 후보에서는 `OPEN` 경매의 현재 최고 입찰 금액이 해당 경매의 활성 예약이다. 마감 시각이 지났어도 정산이 커밋되기 전에는 예약을 유지한다. 마감 후 같은 참조는 낙찰 이력으로 남으며 활성 예약 합계에는 포함하지 않는다. 경매별 예약 합계와 `wallets.reserved_gold`의 일치는 같은 트랜잭션의 갱신과 통합 테스트로 검증한다.
+최고가와 최고 입찰자는 `current_bid_id`가 가리키는 불변의 `bids` 행에서 읽는다. `OPEN` 경매의 현재 최고 입찰 금액이 해당 경매에서 예약한 Gold다. 마감 시각이 지났어도 정산이 커밋되기 전에는 예약을 유지한다. 마감 후 같은 참조는 낙찰 이력으로 남으며 활성 예약 합계에는 포함하지 않는다. 경매별 예약 합계와 `wallets.reserved_gold`의 일치는 같은 트랜잭션의 갱신과 통합 테스트로 검증한다.
 
 본인 입찰 내역은 V5의 `(bidder_id, accepted_at DESC, id DESC)` 인덱스를 사용한다. 경매별 입찰 이력에 필요한 `(auction_id, accepted_at, id)` 인덱스는 해당 조회 기능을 구현할 때 검토한다. 마감 배치의 조회는 V3의 `(ends_at, id) WHERE status = 'OPEN'` 부분 인덱스를 사용한다. [내 입찰 내역 조회 계약](my-bids-query-api.md)
 
@@ -263,7 +265,7 @@ JSON 본문에서 `requestId`(UUID)와 `amount`를 받는다. `requestId`는 DB�
 }
 ```
 
-등록이 커밋되면 `201 Created`와 `Location: /auctions/72`를 반환한다. `auctionId`와 `itemId`는 JSON 문자열이며 시각은 UTC로 직렬화한다. 경매 상세 조회는 후속 범위다.
+등록이 커밋되면 `201 Created`와 `Location: /auctions/72`를 반환한다. `auctionId`와 `itemId`는 JSON 문자열이며 시각은 UTC로 직렬화한다. 이 URI를 익명으로 조회하면 해당 경매의 현재 단계와 최고가를 확인할 수 있다. [경매 상세 조회 계약](auction-query-api.md#상세-조회와-공개-필드)
 
 ```json
 {
@@ -385,9 +387,9 @@ JSON 본문에서 `requestId`(UUID)와 `amount`를 받는다. `requestId`는 DB�
 
 입찰·마감·취소는 같은 경매 행에서 순서가 정해진다. 마감이 먼저 커밋되면 대기하던 신규 입찰은 최신 상태로 거절된다. 기한 전에 판정을 통과한 입찰이 먼저 커밋되면 마감은 그 입찰을 반영한다. 유예 중 판정을 통과한 취소가 먼저 커밋되면 대기하던 입찰은 취소 상태를 보고 거절한다. 취소가 락을 기다리는 동안 시작 시각에 도달했다면 입찰이 아직 없더라도 취소를 거절한다.
 
-## 첫 마이그레이션 최종 검토안
+## 첫 마이그레이션의 테이블과 제약
 
-아래 표는 합의된 ERD와 제약을 초기 DDL로 옮기기 위한 검토안이다. 자체 생성 PK인 `members.id`, `item_definitions.id`, `item_instances.id`, `auctions.id`, `bids.id`는 모두 `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`로 확정한다. 회원 ID를 그대로 쓰는 지갑 PK, 고정 키를 쓰는 전체 보유량 PK, 요청의 복합 PK는 각자의 기존 방식을 따른다. `bid_requests.request_id`의 타입은 `UUID`이고, `auctions.finalized_at`도 첫 마이그레이션에 포함한다. 표에서 NULL을 허용한다고 표시한 항목을 제외한 컬럼은 `NOT NULL`을 기본으로 제안한다.
+V1에서 자체 생성하는 PK인 `members.id`, `item_definitions.id`, `item_instances.id`, `auctions.id`, `bids.id`는 모두 `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`다. 지갑 PK는 회원 ID, 전체 보유량 PK는 고정값 1, 멱등성 요청의 PK는 회원·경매·요청 ID의 조합이다. 표에서 NULL을 허용하는 항목을 제외한 컬럼은 필수다.
 
 | 테이블 | 초기 컬럼과 제약 |
 | --- | --- |
@@ -399,7 +401,7 @@ JSON 본문에서 `requestId`(UUID)와 `amount`를 받는다. `requestId`는 DB�
 | `bids` | `id`는 `BIGINT IDENTITY` PK이며, `auction_id`와 `bidder_id`는 경매와 회원의 `BIGINT` FK다. `amount BIGINT`는 1~10억, `accepted_at TIMESTAMPTZ`는 필수다. 최고 입찰 및 멱등성 참조를 위해 `(auction_id, id)`, `(auction_id, bidder_id, id)`에 각각 유일성을 둔다. |
 | `bid_requests` | `member_id/auction_id BIGINT`에 각각 회원·경매 FK를 두고, `request_id UUID`와 함께 복합 PK를 구성한다. `requested_amount BIGINT`와 `outcome TEXT`를 둔다. `bid_id BIGINT`는 성공에서만 필수이고 거절이면 NULL이다. NULL이 아닌 `bid_id`는 유일하며, 성공 시 같은 경매와 같은 회원의 입찰을 가리키는 복합 FK를 둔다. |
 
-생성 순서는 **회원 → 지갑·공급량·아이템 종류 → 개별 아이템 → 경매 → 입찰 → 경매의 최고 입찰 복합 FK → 멱등성 결과**를 권장한다. 회원·아이템·거래 이력의 FK는 초기에는 연쇄 삭제 없이 유지하는 안이다. DB에서 직접 보장할 수 있는 제약과 회원·지갑 동시 생성 및 지갑 합 대사처럼 트랜잭션에서 유지해야 할 규칙을 구분한다.
+V1의 생성 순서는 **회원 → 지갑·공급량·아이템 종류 → 개별 아이템 → 경매 → 입찰 → 경매의 최고 입찰 복합 FK → 멱등성 결과**다. 회원·아이템·거래 이력의 외래 키는 참조 중인 행의 삭제를 막는다. 회원과 지갑을 함께 만들고 Gold 총량을 유지하는 책임은 쓰기 트랜잭션에 있다.
 
 첫 스키마는 Flyway의 [V1 마이그레이션](../src/main/resources/db/migration/V1__create_auction_schema.sql)으로 관리한다. `outcome`은 성공 코드 `ACCEPTED` 또는 확정된 비즈니스 거절 사유 코드를 담는 단일 필드다. HTTP 상태와 멱등성 결과의 기록 기준은 [입찰 API 계약](#입찰-api와-멱등성-기록)을 따른다.
 
@@ -450,13 +452,7 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 
 ## 남은 결정
 
-| 우선순위 | 결정할 항목 | 이번 단계의 완료 기준 |
-| --- | --- | --- |
-| 2. 가입·인증 구현 전 | 회원 식별 | 인증 설계에서 이메일·로그인 ID와 가입 중복을 판별할 키 및 응답을 결정한다. |
-| 3. 쓰기 서비스 구현 전 | 락 검증 | 마이그레이션을 적용한 PostgreSQL에서 락 순서와 외래 키의 암묵적 락이 어떻게 상호작용하는지 확인한다. [PostgreSQL 17 제약조건](https://www.postgresql.org/docs/17/ddl-constraints.html) |
-| 5. 이력 정리·회원 탈퇴 도입 전 | 보관 기간과 삭제 규칙 | 입찰 이력과 멱등성 결과의 보관 기간 및 보관 종료 뒤 같은 요청 키를 처리하는 방식을 정한다. 참조 중인 회원·경매·입찰을 삭제하거나 키를 바꾸는 기능은 락 순서와 기존 이력에 미치는 영향을 함께 검토한다. |
-
-먼저 1단계의 초기 DDL 범위를 검토한다. 이후 단계의 API와 운영 기능은 그에 의존하는 구현을 시작하기 전에 확정한다.
+이력 정리나 회원 탈퇴를 도입하기 전에 입찰 이력·멱등성 결과의 보관 기간과 보관 종료 후 같은 요청 키의 처리 방식을 결정한다. 참조 중인 회원·경매·입찰을 삭제하거나 키를 바꾸는 기능을 추가할 때는 외래 키와 락 순서가 기존 거래 이력에 미치는 영향도 검토한다.
 
 ## 검증 기준
 

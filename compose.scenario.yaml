@@ -1,0 +1,21 @@
+name: rpg-auction-scenario
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: rpg_auction_scenario
+      POSTGRES_USER: rpg_auction_scenario
+      POSTGRES_PASSWORD: rpg_auction_scenario
+    ports:
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rpg_auction_scenario -d rpg_auction_scenario"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+volumes:
+  postgres-data:

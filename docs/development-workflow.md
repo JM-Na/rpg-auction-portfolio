@@ -24,14 +24,15 @@
 | 검증 | Windows PowerShell | Linux / macOS |
 | --- | --- | --- |
 | 빌드 및 테스트 | `.\gradlew.bat --no-daemon build` | `bash ./gradlew --no-daemon build` |
-| Compose 설정 | `docker compose config --quiet` | `docker compose config --quiet` |
+| 개발 DB 설정 | `docker compose -f compose.yaml config --format json` | `docker compose -f compose.yaml config --format json` |
+| 시나리오 DB 설정 | `docker compose -f compose.scenario.yaml config --format json` | `docker compose -f compose.scenario.yaml config --format json` |
 | 커밋 전 공백 검사 | `git diff --cached --check` | `git diff --cached --check` |
 
 Java 21과 Gradle Wrapper를 사용한다. Wrapper에서 Java 경로 오류가 나면 `JAVA_HOME`이 Java 21 JDK 설치 디렉터리를 가리키는지 확인한다. PostgreSQL 통합 테스트에는 동작하는 Docker가 필요하며, 테스트 DB는 Testcontainers가 시작한다. Compose는 로컬 개발용 DB다. Docker를 쓸 수 없는 로컬 환경에서는 검증 누락을 PR에 적고, 통합 테스트를 포함한 CI 결과를 병합 전에 확인한다.
 
 DB 동작에 의존하는 변경은 실제 PostgreSQL 통합 테스트로 검증한다. 테스트는 독립된 데이터를 사용한다. CI에서 Docker가 없을 때 DB 테스트를 자동으로 생략하지 않는다.
 
-CI는 `main`으로 향하는 PR과 `main`에 반영된 커밋에서 실행한다. Wrapper JAR, Compose 설정, Docker 엔진, Gradle 빌드 및 테스트를 확인한다. 저장소 비밀이나 운영 DB가 필요하지 않다. 실제 자격 증명, 로컬 DB 데이터, IDE 설정, 빌드 결과는 커밋하지 않는다. Compose의 기본 계정은 로컬 개발에서만 사용한다.
+CI는 `main`으로 향하는 PR과 `main`에 반영된 커밋에서 실행한다. 두 Compose 파일을 각각 단독으로 해석해 개발 DB와 시나리오 DB의 프로젝트 이름과 PostgreSQL 데이터에 연결되는 볼륨 이름이 서로 다른지 확인한다. Wrapper JAR, Docker 엔진, Gradle 빌드 및 테스트도 검증한다. 저장소 비밀이나 운영 DB가 필요하지 않다. 실제 자격 증명, 로컬 DB 데이터, IDE 설정, 빌드 결과는 커밋하지 않는다. Compose의 기본 계정은 로컬 개발에서만 사용한다.
 
 CI 건너뛰기 지시를 커밋 메시지에 넣지 않는다. 필수 검사는 조건으로 생략하거나 `continue-on-error`로 실패를 숨기지 않는다. 일시적인 CI 장애는 다시 실행하고, 변경이 원인이면 수정한 뒤 통과를 확인한다. CI, 빌드, 테스트 설정을 바꾸면 소유자가 기존 검사가 약해지거나 빠지지 않았는지 확인한다.
 

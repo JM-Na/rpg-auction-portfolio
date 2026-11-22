@@ -31,8 +31,25 @@ jobs:
           java-version: '21'
       - name: Set up Gradle and validate its wrapper
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - name: Validate Compose configuration
-        run: docker compose config --quiet
+      - name: Verify development and scenario database isolation
+        shell: pwsh
+        run: |
+          function Get-DatabaseStorage($file) {
+            $json = docker compose -f $file config --format json
+            if ($LASTEXITCODE -ne 0) { throw "Invalid Compose configuration in $file" }
+            $config = $json | Out-String | ConvertFrom-Json
+            $mount = $config.services.postgres.volumes | Where-Object target -eq '/var/lib/postgresql/data'
+            if ($mount.type -ne 'volume') { throw "Expected a named PostgreSQL volume in $file" }
+            $volume = $config.volumes.($mount.source).name
+            if (-not $volume) { throw "Missing PostgreSQL volume name in $file" }
+            @{ Project = $config.name; Volume = $volume }
+          }
+          $dev = Get-DatabaseStorage 'compose.yaml'
+          $scenario = Get-DatabaseStorage 'compose.scenario.yaml'
+          if ($scenario.Project -ne 'rpg-auction-scenario' -or $dev.Project -eq $scenario.Project) {
+            throw 'The scenario must use its own Compose project.'
+          }
+          if ($dev.Volume -eq $scenario.Volume) { throw 'The two databases share a data volume.' }
       - name: Verify Docker engine is available
         # PostgreSQL 통합 테스트는 Testcontainers가 띄우므로 러너의 Docker 엔진이 필요하다.
         run: docker info --format '{{.ServerVersion}}'
