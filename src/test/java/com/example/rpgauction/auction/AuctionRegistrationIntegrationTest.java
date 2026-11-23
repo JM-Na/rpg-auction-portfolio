@@ -401,21 +401,34 @@ class AuctionRegistrationIntegrationTest {
         }
     }
 
-    /** PostgreSQL에서 실제로 경쟁 세션을 기다리는 등록 트랜잭션의 ID를 찾는다. */
+    /** 경쟁 세션에 차단된 등록 백엔드에서 유효한 XID도 관찰될 때까지 기다린다. */
     private String awaitAdvisoryWait(int competitorPid) throws InterruptedException {
         long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        AdvisoryWait lastWait = null;
         do {
-            // competitorPid는 락을 쥔 PostgreSQL 세션의 PID다. 차단 관계가 실제로 나타날 때까지 조회한다.
-            String xid = db.sql("""
-                    SELECT backend_xid::text FROM pg_stat_activity
-                    WHERE wait_event = 'advisory' AND :competitor = ANY(pg_blocking_pids(pid))
-                    """).bind("competitor", competitorPid).map(row -> row.get(0, String.class)).one().block(WAIT);
-            if (xid != null) {
-                return xid;
+            // 활동 상태에서 읽은 XID와 현재 락 대기가 같은 시점의 값이라는 보장은 없다.
+            AdvisoryWait wait = db.sql("""
+                    SELECT pid, state, backend_xid::text AS xid FROM pg_stat_activity
+                    WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'
+                      AND :competitor = ANY(pg_blocking_pids(pid))
+                    """).bind("competitor", competitorPid)
+                    .map(row -> new AdvisoryWait(row.get("pid", Integer.class), row.get("state", String.class),
+                            row.get("xid", String.class)))
+                    .one().block(WAIT);
+            if (wait != null) {
+                if (wait.xid() != null) {
+                    return wait.xid();
+                }
+                lastWait = wait;
             }
             Thread.sleep(15);
         } while (System.nanoTime() < deadline);
-        throw new AssertionError("Registration did not wait for the competing PostgreSQL connection");
+        throw new AssertionError("Registration advisory wait with a valid XID was not observed; blockerPid="
+                + competitorPid + ", lastWait=" + lastWait);
+    }
+
+    /** XID가 아직 보이지 않는 대기도 R2DBC에서 객체로 전달하고 진단에 남긴다. */
+    private record AdvisoryWait(int blockedPid, String backendState, String xid) {
     }
 
     /** 지정한 요청 키의 첫 커밋에만 데드락이나 지연을 주입하는 테스트 장치다. */
