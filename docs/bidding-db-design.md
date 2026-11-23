@@ -103,6 +103,8 @@ erDiagram
 
 본인 입찰 내역은 V5의 `(bidder_id, accepted_at DESC, id DESC)` 인덱스를 사용한다. 경매별 입찰 이력에 필요한 `(auction_id, accepted_at, id)` 인덱스는 해당 조회 기능을 구현할 때 검토한다. 마감 배치의 조회는 V3의 `(ends_at, id) WHERE status = 'OPEN'` 부분 인덱스를 사용한다. [내 입찰 내역 조회 계약](my-bids-query-api.md)
 
+내 판매 경매 목록은 세션의 회원 ID로 `auctions.seller_id`를 제한하고 `(listed_at, id)` 내림차순으로 읽는다. 아이템이 낙찰자에게 이전된 뒤에도 판매자와 경매의 관계는 `auctions.seller_id`에 남는다. Flyway V6에 판매자 조건, 최신순 정렬, 커서 범위를 지원하는 `auctions (seller_id, listed_at DESC, id DESC)` B-tree 인덱스를 추가한다. 구현 시 전체 단계와 `phase` 필터의 실행 계획을 검증한다. [내 판매 경매 목록 조회 계약](my-auctions-query-api.md)
+
 ## Gold 타입과 상한
 
 - 가용·예약 잔액, 시작가, 성공 입찰 금액, 기록하는 요청 금액에 `BIGINT`를 쓴다. 시작가와 성공 입찰 금액은 `NOT NULL`과 범위 `CHECK`로 **1~1,000,000,000 Gold**를 보장한다. 입찰 요청의 금액이 이 범위를 벗어나면 `400`으로 처리하고 멱등성 결과를 저장하지 않는다.

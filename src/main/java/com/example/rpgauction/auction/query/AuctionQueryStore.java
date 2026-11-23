@@ -50,6 +50,28 @@ class AuctionQueryStore {
         return query.map((row, metadata) -> read(row)).all();
     }
 
+    /** 각 페이지의 판매자 범위는 세션 회원 ID로 고정하고 커서는 정렬 위치에만 사용한다. */
+    Flux<Auction> listOwned(long sellerId, Phase phase, int limit, OwnedPosition after) {
+        var query = db.sql(ownedPageSql(phase != null, after != null))
+                .bind("sellerId", sellerId).bind("limit", limit);
+        if (phase != null) {
+            query = query.bind("status", phase.status).bind("phase", phase.name());
+        }
+        if (after != null) {
+            query = query.bind("listedAt", after.listedAt().atOffset(ZoneOffset.UTC)).bind("id", after.id());
+        }
+        return query.map((row, metadata) -> read(row)).all();
+    }
+
+    /** 최신순 페이지의 마지막 등록 시각과 ID보다 작은 행을 이어 읽는다. */
+    static String ownedPageSql(boolean filtered, boolean after) {
+        String status = filtered ? " AND a.status = :status" : "";
+        String boundary = after ? " AND (a.listed_at, a.id) < (:listedAt, :id)" : "";
+        String phase = filtered ? " WHERE phase = :phase" : "";
+        return "SELECT * FROM (" + AUCTIONS + " WHERE a.seller_id = :sellerId" + status + boundary
+                + ") AS owned_auctions" + phase + " ORDER BY listed_at DESC, id DESC LIMIT :limit";
+    }
+
     /** 상세에는 단계 필터를 적용하지 않는다. 행이 없으면 컨트롤러가 404를 응답한다. */
     Mono<Auction> find(long id) {
         return db.sql(AUCTIONS + " WHERE a.id = :id")
@@ -88,5 +110,8 @@ class AuctionQueryStore {
     }
 
     record Position(Instant endsAt, long id) {
+    }
+
+    record OwnedPosition(Instant listedAt, long id) {
     }
 }

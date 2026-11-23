@@ -20,6 +20,7 @@
 | 회원 가입과 로그인 | `GET /auth/csrf`, `POST /members`, `POST /auth/login`, `POST /auth/logout` | Spring Security 세션을 앱 메모리에 저장합니다. 30분 동안 활동이 없거나 앱을 재시작하면 다시 로그인해야 합니다. [인증·CSRF](docs/member-auth-design.md) |
 | 판매와 입찰 | `POST /auctions`, `POST /auctions/{auctionId}/cancel`, `POST /auctions/{auctionId}/bids` | 인증된 회원의 CSRF 토큰이 필요합니다. 등록 후 5분간 판매자가 취소할 수 있고, 이후 12시간 또는 24시간 동안 입찰을 받습니다. [경매 쓰기 계약](docs/bidding-requirements.md) |
 | 내 자산과 입찰 기록 | `GET /me/items`, `GET /me/wallet`, `GET /me/bids`, `GET /auctions/{auctionId}/bids/{bidId}` | 서버 세션의 회원 ID로 본인 데이터를 조회합니다. [인벤토리](docs/inventory-query-api.md) · [지갑](docs/wallet-query-api.md) · [입찰 내역](docs/my-bids-query-api.md) · [입찰 상세](docs/bid-detail-query-api.md) |
+| 내 판매 경매 | `GET /me/auctions` | 본인이 등록한 경매를 최근 등록순으로 조회하고 `phase`로 좁힐 수 있습니다. [내 판매 경매 목록](docs/my-auctions-query-api.md) |
 
 ## 로컬 실행
 

@@ -104,12 +104,7 @@ class AuctionQueryController {
             return invalid("auctionId", "INVALID_ID");
         }
         return Mono.defer(() -> store.find(id))
-                .<ResponseEntity<?>>map(auction -> {
-                    var body = summary(auction);
-                    body.put("listedAt", auction.listedAt().toString());
-                    body.put("finalizedAt", auction.finalizedAt() == null ? null : auction.finalizedAt().toString());
-                    return success(body);
-                })
+                .<ResponseEntity<?>>map(auction -> success(detailFields(auction)))
                 .defaultIfEmpty(withoutCache(AuctionHttp.problem(HttpStatus.NOT_FOUND, "AUCTION_NOT_FOUND",
                         "경매를 찾을 수 없습니다.", null, List.of())))
                 .timeout(QUERY_TIMEOUT)
@@ -139,6 +134,14 @@ class AuctionQueryController {
         fields.put("highestBidGold", auction.highestBidGold());
         fields.put("startsAt", auction.startsAt().toString());
         fields.put("endsAt", auction.endsAt().toString());
+        return fields;
+    }
+
+    /** 공개 상세와 판매자 목록은 같은 필드와 직렬화 형식을 사용한다. */
+    static Map<String, Object> detailFields(Auction auction) {
+        var fields = summary(auction);
+        fields.put("listedAt", auction.listedAt().toString());
+        fields.put("finalizedAt", auction.finalizedAt() == null ? null : auction.finalizedAt().toString());
         return fields;
     }
 

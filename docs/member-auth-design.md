@@ -73,11 +73,13 @@
 | 공개 | `GET /auctions`, `GET /auctions/{auctionId}`, `GET /auth/csrf` | `permitAll()` |
 | 토큰 발급 경로의 HEAD | `HEAD /auth/csrf` | 보안 필터를 통과한 뒤 컨트롤러에서 `405 Method Not Allowed`를 반환한다. 토큰 발급은 GET에서 처리한다. |
 | 공개 요청, CSRF 필요 | `POST /members`, `POST /auth/login` | `permitAll()`과 CSRF 검증 |
-| 인증 회원의 조회 | `GET /me/items`, `GET /me/wallet`, `GET /me/bids`, `GET /auctions/{auctionId}/bids/{bidId}` | `authenticated()`. 세션 쿠키로 조회하며 CSRF 헤더는 필요 없다. |
+| 인증 회원의 조회 | `GET /me/items`, `GET /me/wallet`, `GET /me/bids`, `GET /me/auctions`, `GET /auctions/{auctionId}/bids/{bidId}` | `authenticated()`. 세션 쿠키로 조회하며 CSRF 헤더는 필요 없다. |
 | 인증 회원의 쓰기 | `POST /auctions`, `POST /auctions/{auctionId}/bids`, `POST /auctions/{auctionId}/cancel`, `POST /auth/logout` | `authenticated()`과 CSRF 검증 |
 | 나머지 | 새 경로와 미등록 HTTP 메서드 | 기본 거부 |
 
 초기 계정 권한은 인증 회원 한 종류다. 한 회원은 경매마다 판매자나 입찰자가 될 수 있으므로, 그 구분은 해당 경매의 데이터에서 판단한다. 역할 테이블이나 역할 상속은 운영 기능의 요구가 생길 때 설계한다. [현재 보안 필터 설정](../src/main/java/com/example/rpgauction/member/SignupSecurity.java)
+
+`GET /me/auctions`의 판매 경매 범위는 로그인 세션의 회원 ID와 경매의 판매자 ID로 결정한다. [내 판매 경매 목록 조회 계약](my-auctions-query-api.md)
 
 마감·정산 배치는 HTTP 세션과 독립적으로 기존 내부 서비스 경로에서 실행한다. 메서드 인가를 추가할 때는 사용자용 진입점과 배치 진입점을 구분하고, 쓰기 권한은 작업 실행 전에 판정한다. 락을 잡아 확인해야 하는 소유권이나 경매 상태는 서비스 트랜잭션에서 판정한다.
 

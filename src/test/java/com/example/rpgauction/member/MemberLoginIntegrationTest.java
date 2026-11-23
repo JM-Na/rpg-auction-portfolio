@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
@@ -504,6 +505,176 @@ class MemberLoginIntegrationTest {
                 .map(row -> row.get("id", Long.class)).one().block(WAIT);
     }
 
+    /** 실제 정산으로 소유권이 이전돼도 원래 판매자만 판매 목록에서 결과를 확인할 수 있다. */
+    @Test
+    void myAuctionsKeepsTheSaleWithItsSellerAfterItemTransfer() {
+        var seller = signedInMember("auctionlistseller");
+        var buyer = signedInMember("auctionlistbuyer");
+        long item = item(seller.id());
+        String location = register(seller.session(), item);
+        setAuctionTime(location, false);
+        placeBid(buyer.session(), location, UUID.randomUUID(), 500).expectBody();
+        setAuctionTime(location, true);
+        myAuctions(seller.session(), "/me/auctions?phase=PENDING_SETTLEMENT").exchange().expectStatus().isOk()
+                .expectBody().jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0].phase").isEqualTo("PENDING_SETTLEMENT")
+                .jsonPath("$.items[0].highestBidGold").isEqualTo(500)
+                .jsonPath("$.items[0].finalizedAt").value(value -> assertThat(value).isNull());
+        var sold = (SettlementResult.Sold) settlement.settle(auctionId(location)).block(WAIT);
+
+        var utc = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$";
+        myAuctions(seller.session(), "/me/auctions?phase=SOLD").exchange().expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store").expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0]").value(value -> assertThat((Map<?, ?>) value).hasSize(11))
+                .jsonPath("$.items[0].auctionId").value(value -> assertThat(value).isEqualTo(Long.toString(auctionId(location))))
+                .jsonPath("$.items[0].itemId").value(value -> assertThat(value).isEqualTo(Long.toString(item)))
+                .jsonPath("$.items[0].itemName").isEqualTo("Sword")
+                .jsonPath("$.items[0].status").isEqualTo("CLOSED")
+                .jsonPath("$.items[0].phase").isEqualTo("SOLD")
+                .jsonPath("$.items[0].startingBidGold").isEqualTo(500)
+                .jsonPath("$.items[0].highestBidGold").isEqualTo(500)
+                .jsonPath("$.items[0].listedAt").value(String.class, value -> assertThat(value).matches(utc))
+                .jsonPath("$.items[0].startsAt").value(String.class, value -> assertThat(value).matches(utc))
+                .jsonPath("$.items[0].endsAt").value(String.class, value -> assertThat(value).matches(utc))
+                .jsonPath("$.items[0].finalizedAt").isEqualTo(sold.finalizedAt().toString())
+                .jsonPath("$.items[0].bidId").doesNotHaveJsonPath()
+                .jsonPath("$.items[0].winnerId").doesNotHaveJsonPath();
+        assertAvailable(buyer.session(), item);
+        assertThat(auctionPage(myAuctions(buyer.session(), "/me/auctions")
+                .header("X-Member-Id", Long.toString(seller.id())).exchange()).items()).isEmpty();
+        client().get().uri(location).exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.phase").isEqualTo("SOLD");
+    }
+
+    /** 생략된 필터는 전체 단계를 포함하며 지정한 단계는 본인의 해당 경매만 반환한다. */
+    @Test
+    void myAuctionsIncludesAllPhasesByDefaultAndFiltersEachPhase() {
+        var seller = signedInMember("auctionlistphases");
+        var buyer = signedInMember("auctionphasebuyer");
+        OffsetDateTime now = databaseNow();
+        var expected = Map.of(
+                "WAITING", insertListedAuction(seller.id(), "OPEN", now, now.plusHours(1), now.plusHours(13)),
+                "BIDDING", insertListedAuction(seller.id(), "OPEN", now.minusHours(2), now.minusHours(1), now.plusHours(1)),
+                "PENDING_SETTLEMENT", insertListedAuction(seller.id(), "OPEN", now.minusHours(14), now.minusHours(13), now),
+                "UNSOLD", insertListedAuction(seller.id(), "CLOSED", now.minusHours(14), now.minusHours(13), now.minusHours(1)),
+                "CANCELLED", insertListedAuction(seller.id(), "CANCELLED", now, now.plusHours(1), now.plusHours(13)));
+        long sold = insertListedAuction(seller.id(), "CLOSED", now.minusHours(14), now.minusHours(13), now.minusHours(1));
+        long bid = insertBidHistory(sold, buyer.id(), now.minusHours(2));
+        db.sql("UPDATE auctions SET current_bid_id = :bid WHERE id = :id")
+                .bind("bid", bid).bind("id", sold).then().block(WAIT);
+
+        assertThat(auctionPage(myAuctions(seller.session(), "/me/auctions").exchange()).items())
+                .extracting(ListedAuction::phase).containsExactlyInAnyOrder(
+                        "WAITING", "BIDDING", "PENDING_SETTLEMENT", "SOLD", "UNSOLD", "CANCELLED");
+        expected.forEach((phase, id) -> assertThat(auctionPage(myAuctions(seller.session(),
+                "/me/auctions?phase=" + phase).exchange()).items()).containsExactly(new ListedAuction(Long.toString(id), phase)));
+        assertThat(auctionPage(myAuctions(seller.session(), "/me/auctions?phase=SOLD").exchange()).items())
+                .containsExactly(new ListedAuction(Long.toString(sold), "SOLD"));
+    }
+
+    /** 동률·마이크로초 경계와 타인 커서에서도 판매자 범위가 유지되는지 실제 SQL로 확인한다. */
+    @Test
+    void myAuctionsPagesByListedTimeAndNumericIdOnlyWithinTheSessionSeller() {
+        var seller = signedInMember("auctionpageowner");
+        var other = signedInMember("auctionpageother");
+        var listed = databaseNow().withNano(123_456_000);
+        long older = insertWaitingAuction(seller.id(), listed.minusNanos(1_000));
+        long tiedFirst = insertWaitingAuction(seller.id(), listed);
+        long foreignOlder = insertWaitingAuction(other.id(), listed.minusNanos(1_000));
+        long foreignNewest = insertWaitingAuction(other.id(), listed.plusNanos(2_000));
+        long tiedSecond = insertWaitingAuction(seller.id(), listed);
+        long newest = insertWaitingAuction(seller.id(), listed.plusNanos(1_000));
+
+        var first = auctionPage(myAuctions(seller.session(), "/me/auctions?phase=WAITING&limit=2").exchange());
+        assertThat(first.items()).extracting(ListedAuction::auctionId)
+                .containsExactly(Long.toString(newest), Long.toString(tiedSecond));
+        assertThat(first.nextCursor()).isEqualTo(cursor("1|me-auctions|WAITING|" + listed.toInstant() + "|" + tiedSecond));
+        var second = auctionPage(myAuctions(seller.session(),
+                "/me/auctions?phase=WAITING&limit=1&cursor=" + first.nextCursor()).exchange());
+        assertThat(second.items()).extracting(ListedAuction::auctionId).containsExactly(Long.toString(tiedFirst));
+        var last = auctionPage(myAuctions(seller.session(),
+                "/me/auctions?phase=WAITING&cursor=" + second.nextCursor()).exchange());
+        assertThat(last.items()).extracting(ListedAuction::auctionId).containsExactly(Long.toString(older));
+        assertThat(last.nextCursor()).isNull();
+
+        var otherFirst = auctionPage(myAuctions(other.session(), "/me/auctions?phase=WAITING&limit=1").exchange());
+        assertThat(otherFirst.items()).extracting(ListedAuction::auctionId).containsExactly(Long.toString(foreignNewest));
+        assertThat(otherFirst.nextCursor()).isNotBlank();
+        var owned = auctionPage(myAuctions(seller.session(), "/me/auctions?phase=WAITING&cursor=" + otherFirst.nextCursor())
+                .header("X-Member-Id", Long.toString(other.id())).exchange());
+        assertThat(owned.items()).extracting(ListedAuction::auctionId)
+                .containsExactly(Long.toString(newest), Long.toString(tiedSecond), Long.toString(tiedFirst), Long.toString(older))
+                .doesNotContain(Long.toString(foreignOlder));
+        problem(myAuctions(seller.session(), "/me/auctions?cursor=" + first.nextCursor()).exchange(),
+                400, "AUCTION_LIST_INVALID_REQUEST");
+        myAuctions(seller.session(), "/me/auctions?phase=BIDDING&cursor=" + first.nextCursor()).exchange()
+                .expectStatus().isBadRequest().expectBody().jsonPath("$.errors[0].code").isEqualTo("INVALID_CURSOR");
+    }
+
+    /** 인증 실패가 입력 오류보다 우선하며 다른 API의 커서를 받아들이지 않는다. */
+    @Test
+    void myAuctionsAuthenticatesBeforeValidationAndRejectsForeignCursorFormats() {
+        assertAuthRequired(client().get().uri("/me/auctions?phase=ALL").exchange());
+        var seller = signedInMember("auctionlistvalidate");
+        myAuctions(seller.session(), "/me/auctions?phase=ALL").exchange().expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.errors[0].code").isEqualTo("INVALID_PHASE");
+        String bidCursor = cursor("1|me-bids|2026-11-01T00:00:00Z|1");
+        myAuctions(seller.session(), "/me/auctions?cursor=" + bidCursor).exchange().expectStatus().isBadRequest()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store").expectBody()
+                .jsonPath("$.code").isEqualTo("AUCTION_LIST_INVALID_REQUEST")
+                .jsonPath("$.errors[0].code").isEqualTo("INVALID_CURSOR");
+        myAuctions(seller.session(), "/me/auctions?cursor=" + "A".repeat(129)).exchange().expectStatus().isBadRequest()
+                .expectBody().jsonPath("$.errors[0].code").isEqualTo("INVALID_CURSOR");
+    }
+
+    /** 실제 로그인 세션을 만료시켜 조회 입력 검증보다 인증 오류가 먼저 반환되는지 확인한다. */
+    @Test
+    void myAuctionsRejectsExpiredSessionBeforeValidatingTheRequest() {
+        var seller = signedInMember("auctionlistexpired");
+        myAuctions(seller.session(), "/me/auctions").exchange().expectStatus().isOk();
+
+        var clock = sessions.getClock();
+        try {
+            sessions.setClock(java.time.Clock.fixed(clock.instant().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
+            assertAuthRequired(myAuctions(seller.session(), "/me/auctions?phase=invalid").exchange()
+                    .expectHeader().doesNotExist(HttpHeaders.RETRY_AFTER));
+        } finally {
+            sessions.setClock(clock);
+        }
+    }
+
+    private OffsetDateTime databaseNow() {
+        return db.sql("SELECT statement_timestamp()").map(row -> row.get(0, OffsetDateTime.class)).one().block(WAIT);
+    }
+
+    private long insertWaitingAuction(long seller, OffsetDateTime listed) {
+        return insertListedAuction(seller, "OPEN", listed, listed.plusHours(1), listed.plusHours(13));
+    }
+
+    /** 요청 처리와 무관한 시각을 직접 설정해 페이지·단계 경계를 재현한다. */
+    private long insertListedAuction(long seller, String status, OffsetDateTime listed,
+            OffsetDateTime starts, OffsetDateTime ends) {
+        return db.sql("""
+                        INSERT INTO auctions (seller_id, item_id, starting_bid_gold, status,
+                                              listed_at, starts_at, ends_at, finalized_at)
+                        VALUES (:seller, :item, 100, :status, :listed, :starts, :ends,
+                                CASE WHEN :status = 'OPEN' THEN NULL ELSE statement_timestamp() END)
+                        RETURNING id
+                        """).bind("seller", seller).bind("item", item(seller)).bind("status", status)
+                .bind("listed", listed).bind("starts", starts).bind("ends", ends)
+                .map(row -> row.get("id", Long.class)).one().block(WAIT);
+    }
+
+    private WebTestClient.RequestHeadersSpec<?> myAuctions(Csrf session, String uri) {
+        return client().get().uri(uri).cookie("SESSION", session.cookie());
+    }
+
+    private static MyAuctionsPage auctionPage(WebTestClient.ResponseSpec response) {
+        return Objects.requireNonNull(response.expectStatus().isOk().expectBody(MyAuctionsPage.class)
+                .returnResult().getResponseBody());
+    }
+
     private WebTestClient.RequestHeadersSpec<?> myBids(Csrf session, String uri) {
         return client().get().uri(uri).cookie("SESSION", session.cookie());
     }
@@ -730,5 +901,11 @@ class MemberLoginIntegrationTest {
     }
 
     private record ListedBid(String bidId, String auctionId, long amount, String acceptedAt) {
+    }
+
+    private record MyAuctionsPage(List<ListedAuction> items, String nextCursor) {
+    }
+
+    private record ListedAuction(String auctionId, String phase) {
     }
 }

@@ -110,6 +110,47 @@ class AuctionQueryIntegrationTest {
                 .expectBody().json("{\"items\":[],\"nextCursor\":null}");
     }
 
+    /** V6 적용 후 실제 페이지 SQL의 전체 단계·후속 페이지·필터 실행 계획을 확인한다. */
+    @Test
+    void sellerPagesUseTheV6IndexForUnfilteredPagination() {
+        db.sql("""
+                INSERT INTO members (display_name, created_at)
+                SELECT 'plan-seller-' || n, now() FROM generate_series(1, 49) AS n
+                """).then().block(WAIT);
+        db.sql("""
+                INSERT INTO auctions (seller_id, item_id, starting_bid_gold, status,
+                                      listed_at, starts_at, ends_at, finalized_at)
+                SELECT m.id, :item, 100, CASE WHEN n % 2 = 0 THEN 'CANCELLED' ELSE 'CLOSED' END,
+                       :now - interval '2 days' - n * interval '1 minute', :now - interval '1 day',
+                       :now - interval '1 hour', :now
+                FROM members m CROSS JOIN generate_series(1, 200) AS n
+                """).bind("item", item()).bind("now", now).then().block(WAIT);
+        db.sql("ANALYZE auctions").then().block(WAIT);
+
+        var first = sellerPagePlan(null, false);
+        var next = sellerPagePlan(now.minusDays(2).minusMinutes(20), false);
+        var filtered = sellerPagePlan(null, true);
+        assertThat(first).contains("auctions_seller_listed_at_id_idx", "Index Cond:", "seller_id");
+        assertThat(next).contains("auctions_seller_listed_at_id_idx", "ROW(listed_at, id)");
+        // 선택 필터의 계획은 통계와 선택도에 따라 달라질 수 있다.
+        assertThat(filtered).contains("CANCELLED", "Execution Time:");
+    }
+
+    /** 운영 조회와 같은 SQL과 파라미터로 PostgreSQL 계획을 읽는다. */
+    private String sellerPagePlan(OffsetDateTime after, boolean filtered) {
+        var query = db.sql("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) "
+                        + AuctionQueryStore.ownedPageSql(filtered, after != null))
+                .bind("sellerId", seller).bind("limit", 21);
+        if (after != null) {
+            query = query.bind("listedAt", after).bind("id", Long.MAX_VALUE);
+        }
+        if (filtered) {
+            query = query.bind("status", "CANCELLED").bind("phase", "CANCELLED");
+        }
+        return query.map(row -> row.get(0, String.class)).all().collectList()
+                .map(lines -> String.join("\n", lines)).block(WAIT);
+    }
+
     private void assertPhase(long id, String status, String phase, Integer highest) {
         client.get().uri("/auctions?phase={phase}", phase).exchange().expectStatus().isOk().expectBody()
                 .jsonPath("$.items.length()").isEqualTo(1)
