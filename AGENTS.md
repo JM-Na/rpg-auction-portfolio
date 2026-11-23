@@ -9,4 +9,4 @@
 - 관련 검증을 실행하고 명령, 결과, 실행하지 못한 검사와 이유를 보고한다. 테스트가 없거나 건너뛴 상태를 통과로 보고하지 않는다.
 - 로컬 커밋, 푸시, GitHub 이슈 또는 PR 생성은 각각 사용자가 해당 작업을 요청한 범위에서만 수행한다. 병합과 GitHub 보호 설정은 저장소 소유자가 관리한다. 작업 트리 초기화, 공유 브랜치 강제 푸시, DB 볼륨 삭제를 검증 절차에 사용하지 않는다.
 
-이슈, 브랜치, 커밋, 리뷰, 검증 절차는 [개발 워크플로](docs/development-workflow.md)를 따른다. 입찰이나 DB를 변경할 때는 [입찰 요구사항](docs/bidding-requirements.md)과 해당 변경에 적용되는 확정 설계를 확인한다.
+이슈, 브랜치, 커밋, 리뷰, 검증 절차는 [개발 워크플로](docs/development-workflow.md)를 따른다. 백엔드와 프론트 PR 모두 병합용 [제목과 Description](docs/development-workflow.md#squash-제목과-description)을 제시하고, [작업 단위 완료](docs/development-workflow.md#작업-단위-완료-확인)를 확인한다. 입찰이나 DB를 변경할 때는 [입찰 요구사항](docs/bidding-requirements.md)과 해당 변경에 적용되는 확정 설계를 확인한다.
