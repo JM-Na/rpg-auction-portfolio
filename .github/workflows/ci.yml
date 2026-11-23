@@ -24,11 +24,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Java 21
+      - name: Set up patched Java 21
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
+          # CVE-2026-114938 is fixed in this Temurin build.
+          java-version: '21.0.13.1+2'
+      - name: Report Java runtime version
+        run: java -version
       - name: Set up Gradle and validate its wrapper
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Verify development and scenario database isolation
