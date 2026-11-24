@@ -151,6 +151,43 @@ body:has(.market) {
   overflow-wrap: anywhere;
 }
 
+.market-item a,
+.market-back {
+  color: var(--forest);
+  text-underline-offset: 0.18em;
+}
+
+.market-back {
+  display: inline-block;
+  font-weight: 650;
+}
+
+.market-detail h1 {
+  overflow-wrap: anywhere;
+}
+
+.market-detail-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 1.25rem;
+  margin-block: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.market-detail-facts dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.market-detail-facts dd {
+  margin: 0.25rem 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
 .market-phase {
   display: inline-block;
   padding: 0.12rem 0.5rem;

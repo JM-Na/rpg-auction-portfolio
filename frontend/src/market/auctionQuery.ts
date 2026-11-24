@@ -21,6 +21,11 @@ export type Auction = {
   endsAt: string;
 };
 
+export type AuctionDetail = Auction & {
+  listedAt: string;
+  finalizedAt: string | null;
+};
+
 type AuctionPage = {
   items: Auction[];
   nextCursor: string | null;
@@ -61,4 +66,14 @@ export async function fetchAuctionPage(filters: Filters, cursor: string | null, 
     throw new AuctionQueryError(invalidCursor);
   }
   return response.json();
+}
+
+export async function fetchAuctionDetail(auctionId: string, signal: AbortSignal) {
+  const response = await fetch(`/auctions/${auctionId}`, { signal });
+  if (response.status === 400) return { status: 'invalid-id' } as const;
+  if (response.status === 404) return { status: 'missing' } as const;
+  if (!response.ok) throw new Error('Auction detail request failed');
+
+  const auction: AuctionDetail = await response.json();
+  return { status: 'ready', auction } as const;
 }

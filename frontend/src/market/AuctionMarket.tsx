@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
 import {
   AuctionQueryError, defaultFilters, fetchAuctionPage, filterParams, phases, readFilters,
   type Auction, type Filters, type Phase,
@@ -12,22 +13,12 @@ type MarketView = { status: 'loading' | 'error' } | {
   more: 'idle' | 'loading' | 'error' | 'invalid-cursor';
 };
 
-const goldFormat = new Intl.NumberFormat('ko-KR');
-const timeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' });
-
-function remainingTime(endsAt: string, now: number) {
-  const minutes = Math.ceil((Date.parse(endsAt) - now) / 60_000);
-  if (minutes <= 0) return '마감 시각 경과';
-  const hours = Math.floor(minutes / 60);
-  return hours > 0 ? `${hours}시간 ${minutes % 60}분 남음` : `${minutes}분 남음`;
-}
-
 function AuctionTiming({ auction, now }: { auction: Auction; now: number }) {
   switch (auction.phase) {
     case 'WAITING':
       return <time dateTime={auction.startsAt}>시작 {timeFormat.format(new Date(auction.startsAt))}</time>;
     case 'BIDDING':
-      return <time dateTime={auction.endsAt}>{remainingTime(auction.endsAt, now)}</time>;
+      return <time dateTime={auction.endsAt}>{remainingTime(Date.parse(auction.endsAt) - now)}</time>;
     case 'PENDING_SETTLEMENT':
       return <time dateTime={auction.endsAt}>마감 {timeFormat.format(new Date(auction.endsAt))}</time>;
     default:
@@ -35,9 +26,10 @@ function AuctionTiming({ auction, now }: { auction: Auction; now: number }) {
   }
 }
 
-function AuctionResults({ items }: { items: Auction[] }) {
+function AuctionResults({ items, filters }: { items: Auction[]; filters: Filters }) {
   const [now, setNow] = useState(Date.now);
   const hasCountdown = items.some(({ phase }) => phase === 'BIDDING');
+  const search = filterParams(filters).toString();
 
   useEffect(() => {
     if (!hasCountdown) return;
@@ -50,7 +42,7 @@ function AuctionResults({ items }: { items: Auction[] }) {
       {items.map(auction => (
         <li className="market-row" key={auction.auctionId}>
           <div className="market-item">
-            <h2>{auction.itemName}</h2>
+            <h2><a href={`/market/${auction.auctionId}?${search}`}>{auction.itemName}</a></h2>
             <span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span>
           </div>
           <div className="market-time"><AuctionTiming auction={auction} now={now} /></div>
@@ -108,10 +100,16 @@ export function AuctionMarket() {
       void load(restored);
     }
 
+    function restoreCachedPage(event: PageTransitionEvent) {
+      if (event.persisted) restoreFromUrl();
+    }
+
     restoreFromUrl();
     window.addEventListener('popstate', restoreFromUrl);
+    window.addEventListener('pageshow', restoreCachedPage);
     return () => {
       window.removeEventListener('popstate', restoreFromUrl);
+      window.removeEventListener('pageshow', restoreCachedPage);
       pending.current?.abort();
       pending.current = null;
     };
@@ -172,7 +170,7 @@ export function AuctionMarket() {
             <button type="button" onClick={() => void load(filters)}>다시 시도</button>
           </div>
         )}
-        {view.status === 'ready' && (view.items.length > 0 ? <AuctionResults items={view.items} /> : (
+        {view.status === 'ready' && (view.items.length > 0 ? <AuctionResults items={view.items} filters={filters} /> : (
           <div className="market-message">
             <p role="status">{filtered ? '조건에 맞는 경매가 없습니다.' : '현재 입찰할 수 있는 경매가 없습니다.'}</p>
             {!filtered && <button type="button" onClick={() => void load(filters)}>새로고침</button>}
