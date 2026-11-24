@@ -1,0 +1,64 @@
+export const phases = {
+  WAITING: '입찰 시작 전',
+  BIDDING: '입찰 진행 중',
+  PENDING_SETTLEMENT: '정산 중',
+  SOLD: '낙찰 완료',
+  UNSOLD: '유찰',
+  CANCELLED: '취소',
+} as const;
+
+export type Phase = keyof typeof phases;
+export type Filters = { q: string; phase: Phase };
+export const defaultFilters: Filters = { q: '', phase: 'BIDDING' };
+
+export type Auction = {
+  auctionId: string;
+  itemName: string;
+  phase: Phase;
+  startingBidGold: number;
+  highestBidGold: number | null;
+  startsAt: string;
+  endsAt: string;
+};
+
+type AuctionPage = {
+  items: Auction[];
+  nextCursor: string | null;
+};
+
+export function readFilters(): Filters {
+  const params = new URLSearchParams(window.location.search);
+  const phase = params.get('phase');
+  return {
+    q: params.get('q')?.trim() ?? '',
+    phase: phase && Object.hasOwn(phases, phase) ? phase as Phase : defaultFilters.phase,
+  };
+}
+
+export function filterParams({ q, phase }: Filters) {
+  const params = new URLSearchParams({ phase });
+  if (q) params.set('q', q);
+  return params;
+}
+
+export class AuctionQueryError extends Error {
+  constructor(readonly invalidCursor: boolean) {
+    super('Auction list request failed');
+  }
+}
+
+export async function fetchAuctionPage(filters: Filters, cursor: string | null, signal: AbortSignal): Promise<AuctionPage> {
+  const params = filterParams(filters);
+  if (cursor !== null) params.set('cursor', cursor);
+
+  const response = await fetch(`/auctions?${params}`, { signal });
+  if (!response.ok) {
+    const problem: { errors?: unknown } | null = response.status === 400
+      ? await response.json().catch(() => null)
+      : null;
+    const invalidCursor = Array.isArray(problem?.errors)
+      && problem.errors.some(error => error?.field === 'cursor' && error?.code === 'INVALID_CURSOR');
+    throw new AuctionQueryError(invalidCursor);
+  }
+  return response.json();
+}

@@ -8,11 +8,11 @@ export default defineConfig([
   js.configs.recommended,
   tseslint.configs.recommended,
   {
-    files: ['src/**/*.{ts,tsx}'],
+    files: ['src/**/*.{ts,tsx}', 'test/ui/**/*.mjs'],
     languageOptions: { globals: globals.browser },
   },
   {
-    files: ['vite.config.ts', 'test/**/*.mjs'],
+    files: ['vite.config.ts', 'playwright.config.mjs', 'test/**/*.mjs'],
     languageOptions: { globals: globals.node },
   },
   {

@@ -1,0 +1,240 @@
+.market {
+  --paper: #f5f3eb;
+  --surface: #fffefa;
+  --ink: #202723;
+  --muted: #58645c;
+  --line: #d9ded5;
+  --forest: #1e392f;
+  --accent: #dbbf84;
+  min-height: 100vh;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif;
+  line-height: 1.5;
+}
+
+body:has(.market) {
+  margin: 0;
+}
+
+.market-heading {
+  background: var(--forest);
+  border-bottom: 3px solid var(--accent);
+  color: #fffefa;
+}
+
+.market-heading-content,
+.market-content {
+  box-sizing: border-box;
+  width: min(100%, 66rem);
+  margin-inline: auto;
+  padding-inline: clamp(1rem, 4vw, 2.5rem);
+}
+
+.market-heading-content {
+  padding-block: 1.75rem 2.25rem;
+}
+
+.market-brand {
+  color: #f1d69e;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.market h1 {
+  margin: 0.3rem 0 0;
+  font-size: clamp(1.875rem, 5vw, 2.75rem);
+  letter-spacing: -0.045em;
+}
+
+.market-content {
+  padding-block: 1.5rem 2rem;
+}
+
+.market-filters {
+  display: grid;
+  grid-template-columns: minmax(14rem, 1fr) minmax(10rem, 13rem) auto;
+  gap: 1rem;
+  align-items: end;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.market label {
+  display: block;
+  margin-block-end: 0.35rem;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.market-search-controls {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.market input,
+.market select,
+.market button {
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid #aeb9af;
+  border-radius: 0.4rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.market input,
+.market select {
+  width: 100%;
+  min-width: 0;
+}
+
+.market button {
+  flex-shrink: 0;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.market button:enabled:hover {
+  background: #edeee7;
+}
+
+.market button.market-primary {
+  border-color: var(--forest);
+  background: var(--forest);
+  color: #fffefa;
+}
+
+.market button.market-primary:hover {
+  background: #2b4e40;
+}
+
+.market button:disabled {
+  color: var(--muted);
+  cursor: wait;
+}
+
+.market :focus-visible {
+  outline: 2px solid #476f59;
+  outline-offset: 2px;
+}
+
+.market-results {
+  margin: 1rem 0 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  list-style: none;
+}
+
+.market-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10rem 10rem;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+}
+
+.market-row + .market-row {
+  border-top: 1px solid var(--line);
+}
+
+.market-item h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.market-phase {
+  display: inline-block;
+  padding: 0.12rem 0.5rem;
+  border-radius: 0.3rem;
+  background: #eeeee8;
+  color: #4e5750;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.market-phase[data-phase="BIDDING"] {
+  background: #e0eee3;
+  color: #264a34;
+}
+
+.market-phase[data-phase="WAITING"],
+.market-phase[data-phase="PENDING_SETTLEMENT"] {
+  background: #f3ead4;
+  color: #6c4a17;
+}
+
+.market-time,
+.market-price span,
+.market-price small {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.market-price {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.market-price span,
+.market-price strong {
+  display: block;
+}
+
+.market-message,
+.market-pagination {
+  margin-block: 1rem 0;
+  padding: 1.25rem;
+  text-align: center;
+}
+
+.market-message {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.market-message p,
+.market-pagination p {
+  margin: 0 0 0.75rem;
+}
+
+.market-message p:last-child {
+  margin: 0;
+}
+
+@media (max-width: 43rem) {
+  .market-filters {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .market-search {
+    grid-column: 1 / -1;
+  }
+
+  .market-row {
+    grid-template-columns: minmax(0, 1fr) minmax(6.75rem, auto);
+    gap: 0.4rem 0.75rem;
+  }
+
+  .market-time {
+    grid-row: 2;
+  }
+
+  .market-time:empty {
+    display: none;
+  }
+
+  .market-price {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+}

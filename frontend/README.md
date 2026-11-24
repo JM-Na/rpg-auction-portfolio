@@ -13,6 +13,7 @@ React·TypeScript·Vite 앱이다. [`frontend/.node-version`](.node-version)의 
 | 백엔드 시작 | `.\gradlew.bat bootRun` | `bash ./gradlew bootRun` |
 | 프론트 설치 | `npm.cmd --prefix frontend ci` | `npm --prefix frontend ci` |
 | 프론트 시작 | `npm.cmd --prefix frontend run dev` | `npm --prefix frontend run dev` |
+| UI 테스트용 Chromium 설치 | `npm.cmd --prefix frontend exec -- playwright install --only-shell chromium` | `npm --prefix frontend exec -- playwright install --only-shell chromium` |
 | 프론트 검사 | `npm.cmd --prefix frontend run check` | `npm --prefix frontend run check` |
 
 브라우저에서 `http://127.0.0.1:5173/market`을 연다. Vite는 `/`, `/market`, `/account`, `/login`에서 같은 React 앱 진입점을 제공한다. `/auctions`, `/auth`, `/me`, `/members`와 각 하위 경로는 기존 API로 전달한다. 클라이언트는 `fetch('/auctions')`처럼 상대 경로를 사용한다. 프록시는 API의 상태와 본문, `Set-Cookie`, `Location`, `Retry-After`, `Cache-Control` 헤더를 전달한다.
@@ -25,7 +26,7 @@ RPG_AUCTION_API_TARGET=http://127.0.0.1:18081
 
 ## 검사와 CI
 
-`check`는 ESLint, TypeScript 타입 검사, 프록시 테스트, Vite 빌드를 순서대로 실행한다. 프록시 테스트는 실제 Vite 개발 서버와 테스트용 HTTP 백엔드를 임시 루프백 포트에서 실행한다. 화면·API 경로, 검색 쿼리, 세션 쿠키와 CSRF 헤더, API 응답 상태와 헤더를 확인한다.
+`check`는 ESLint, TypeScript 타입 검사, 프록시·UI 테스트, Vite 빌드를 순서대로 실행한다. 프록시 테스트는 실제 Vite 개발 서버와 테스트용 HTTP 백엔드를 임시 루프백 포트에서 실행해 경로와 HTTP 전달을 확인한다. UI 테스트는 Chromium과 모의 API 응답으로 목록의 검색, 단계, URL 복원, 페이지 상태를 확인한다. Linux에서 브라우저 시스템 라이브러리가 필요한 경우 Playwright의 `install` 명령에 `--with-deps`를 추가한다.
 
 `Frontend build and test`는 `main` 대상 PR과 `main` 푸시에서 프론트 코드나 다음 공유 파일이 변경될 때 동일한 `npm ci`와 `check`를 실행한다.
 
