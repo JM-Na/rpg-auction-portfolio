@@ -152,7 +152,8 @@ body:has(.market) {
 }
 
 .market-item a,
-.market-back {
+.market-back,
+.market-session a {
   color: var(--forest);
   text-underline-offset: 0.18em;
 }
@@ -164,6 +165,48 @@ body:has(.market) {
 
 .market-detail h1 {
   overflow-wrap: anywhere;
+}
+
+.market-detail-nav,
+.market-session {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.market-detail-nav {
+  justify-content: space-between;
+}
+
+.market-session {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.market-session a {
+  font-weight: 650;
+}
+
+.market-login-content {
+  width: min(100%, 33rem);
+}
+
+.market-login-panel {
+  margin-block-start: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.market-login-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.market-login-panel p {
+  margin: 0.75rem 0 0;
 }
 
 .market-detail-facts {

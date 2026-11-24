@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test';
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/me/wallet', route => route.fulfill({ status: 401, json: { code: 'AUTH_REQUIRED' } }));
+});
+
 const id = '9223372036854775807';
 const detailPath = `/market/${id}`;
 const apiPath = `/auctions/${id}`;

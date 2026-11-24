@@ -1,7 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { LoginPage } from './auth/LoginPage';
 import { AuctionDetailPage } from './market/AuctionDetailPage';
 import { AuctionMarket } from './market/AuctionMarket';
+import { detailRouteId } from './market/marketRoutes';
 
 const root = document.getElementById('root');
 
@@ -10,11 +12,12 @@ if (!root) {
 }
 
 const pathname = window.location.pathname;
-const detailRoute = /^\/market\/([^/]+)\/?$/.exec(pathname);
+const routeId = detailRouteId(pathname);
 
 createRoot(root).render(
   <StrictMode>
-    {detailRoute ? <AuctionDetailPage routeId={detailRoute[1]} /> : /^\/market\/?$/.test(pathname) ? <AuctionMarket /> : (
+    {routeId !== undefined ? <AuctionDetailPage routeId={routeId} /> : /^\/market\/?$/.test(pathname) ? <AuctionMarket />
+      : /^\/login\/?$/.test(pathname) ? <LoginPage /> : (
       <main>
         <h1>RPG 경매장</h1>
         <a href="/market">경매 목록</a>

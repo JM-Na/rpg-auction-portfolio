@@ -1,0 +1,40 @@
+export function detailRouteId(pathname: string) {
+  return /^\/market\/([^/]+)\/?$/.exec(pathname)?.[1];
+}
+
+export function readAuctionId(routeId: string) {
+  if (!/^[0-9]+$/.test(routeId)) return null;
+  const id = routeId.replace(/^0+/, '');
+  const maxId = '9223372036854775807';
+  // BIGINT의 전체 범위를 비교하고 전달할 때 문자열 정밀도를 유지한다.
+  if (id === '' || id.length > maxId.length || (id.length === maxId.length && id > maxId)) return null;
+  return id;
+}
+
+function detailReturnPath(path: string) {
+  if (path.includes('#')) return null;
+  const queryStart = path.indexOf('?');
+  const pathname = queryStart < 0 ? path : path.slice(0, queryStart);
+  const routeId = detailRouteId(pathname);
+  const auctionId = routeId === undefined ? null : readAuctionId(routeId);
+  if (auctionId === null) return null;
+
+  const source = new URLSearchParams(queryStart < 0 ? '' : path.slice(queryStart + 1));
+  const filters = new URLSearchParams();
+  for (const key of ['q', 'phase']) {
+    const value = source.get(key);
+    if (value !== null) filters.set(key, value);
+  }
+  const search = filters.toString();
+  return `/market/${auctionId}${search ? `?${search}` : ''}`;
+}
+
+export function loginHref(pathname: string, search: string) {
+  const returnTo = detailReturnPath(pathname + search);
+  return returnTo === null ? '/login' : `/login?${new URLSearchParams({ returnTo })}`;
+}
+
+export function loginDestination(search: string) {
+  const targets = new URLSearchParams(search).getAll('returnTo');
+  return targets.length === 1 ? detailReturnPath(targets[0]) ?? '/market' : '/market';
+}

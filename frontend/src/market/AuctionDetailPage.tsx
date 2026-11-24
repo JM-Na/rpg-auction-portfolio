@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DetailSession } from '../auth/DetailSession';
 import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
 import { fetchAuctionDetail, filterParams, phases, readFilters, type AuctionDetail } from './auctionQuery';
+import { loginHref, readAuctionId } from './marketRoutes';
 import './market.css';
 
 type DetailView = { status: 'loading' | 'invalid-id' | 'missing' | 'failed' } | {
@@ -8,15 +10,6 @@ type DetailView = { status: 'loading' | 'invalid-id' | 'missing' | 'failed' } | 
   auction: AuctionDetail;
   refresh: 'idle' | 'loading' | 'failed';
 };
-
-function readAuctionId(routeId: string) {
-  if (!/^[0-9]+$/.test(routeId)) return null;
-  const id = routeId.replace(/^0+/, '');
-  const maxId = '9223372036854775807';
-  // BIGINT의 전체 범위를 비교하고 전달할 때 문자열 정밀도를 유지한다.
-  if (id === '' || id.length > maxId.length || (id.length === maxId.length && id > maxId)) return null;
-  return id;
-}
 
 function marketHref() {
   const params = new URLSearchParams(window.location.search);
@@ -138,7 +131,10 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
         </div>
       </header>
       <div className="market-content">
-        <a className="market-back" href={marketHref()}>목록으로</a>
+        <div className="market-detail-nav">
+          <a className="market-back" href={marketHref()}>목록으로</a>
+          {auction && <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)} />}
+        </div>
         {view.status === 'loading' && <p className="market-message" role="status">경매 상세를 불러오는 중입니다.</p>}
         {view.status === 'invalid-id' && <p className="market-message" role="alert">잘못된 경매 번호입니다.</p>}
         {view.status === 'missing' && <p className="market-message" role="alert">해당 경매를 찾을 수 없습니다.</p>}
