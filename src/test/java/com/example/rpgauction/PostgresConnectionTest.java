@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.flyway.autoconfigure.FlywayConnectionDetails;
@@ -64,6 +65,65 @@ class PostgresConnectionTest {
                 .expectNext(0L)
                 .expectComplete()
                 .verify(Duration.ofSeconds(10));
+    }
+
+    /** 새 DB에서 V7 실행 이력과 R2DBC가 읽는 아이템 정의를 함께 확인한다. */
+    @Test
+    void appliesV7StarterItemDefinitionToNewDatabase() {
+        StepVerifier.create(databaseClient.sql("""
+                        SELECT d.name
+                        FROM item_definitions d
+                        JOIN flyway_schema_history h ON h.version = '7' AND h.success
+                        WHERE d.code = 'STARTER_DAWNPATH_SWORD'
+                        """).map(row -> row.get("name", String.class)).one())
+                .expectNext("새벽길 연습검")
+                .expectComplete()
+                .verify(Duration.ofSeconds(10));
+    }
+
+    /** V6 시점에 이미 아이템을 가진 회원을 준비하고 V7 적용과 재실행 뒤 인벤토리를 확인한다. */
+    @Test
+    void upgradesV6WithoutGrantingItemsToExistingMembers() throws SQLException {
+        String schema = "starter_upgrade";
+        var configuration = Flyway.configure()
+                .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .schemas(schema);
+        assertThat(configuration.target("6").load().migrate().migrationsExecuted).isEqualTo(6);
+
+        try (var connection = DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.createStatement()) {
+            connection.setSchema(schema);
+            assertThat(statement.executeUpdate("""
+                    WITH legacy_member AS (
+                        INSERT INTO members (display_name, created_at) VALUES ('legacy', now()) RETURNING id
+                    ), legacy_definition AS (
+                        INSERT INTO item_definitions (code, name) VALUES ('legacy_sword', 'Legacy Sword') RETURNING id
+                    )
+                    INSERT INTO item_instances (item_definition_id, owner_member_id)
+                    SELECT d.id, m.id FROM legacy_definition d CROSS JOIN legacy_member m
+                    """)).isEqualTo(1);
+
+            var v7 = configuration.target("7").load();
+            assertThat(v7.migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(v7.migrate().migrationsExecuted).isZero();
+
+            try (var definition = statement.executeQuery("""
+                    SELECT name FROM item_definitions WHERE code = 'STARTER_DAWNPATH_SWORD'
+                    """)) {
+                assertThat(definition.next()).isTrue();
+                assertThat(definition.getString(1)).isEqualTo("새벽길 연습검");
+                assertThat(definition.next()).isFalse();
+            }
+            try (var inventory = statement.executeQuery("""
+                    SELECT d.code FROM item_instances i JOIN item_definitions d ON d.id = i.item_definition_id
+                    JOIN members m ON m.id = i.owner_member_id WHERE m.display_name = 'legacy'
+                    """)) {
+                assertThat(inventory.next()).isTrue();
+                assertThat(inventory.getString(1)).isEqualTo("legacy_sword");
+                assertThat(inventory.next()).isFalse();
+            }
+        }
     }
 
     /** 중복 OPEN 경매, finalized_at 없는 CLOSED 경매, 다른 회원의 입찰을 참조하는 요청이 거절되는지 확인한다. */

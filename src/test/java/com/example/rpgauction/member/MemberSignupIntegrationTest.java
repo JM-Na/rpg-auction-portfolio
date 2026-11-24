@@ -59,7 +59,7 @@ class MemberSignupIntegrationTest {
     }
 
     @Test
-    void createsMemberCredentialsAndWalletAndReturnsOnlyPublicFields() {
+    void createsMemberCredentialsWalletAndStarterItemAndReturnsOnlyPublicFields() {
         var session = csrf();
         post(session, MediaType.APPLICATION_JSON, BODY).expectStatus().isCreated()
                 .expectHeader().valueEquals(HttpHeaders.LOCATION, "/members/1")
@@ -71,12 +71,14 @@ class MemberSignupIntegrationTest {
                 .jsonPath("$.password").doesNotHaveJsonPath()
                 .jsonPath("$.passwordHash").doesNotHaveJsonPath()
                 .jsonPath("$.loginId").doesNotHaveJsonPath()
-                .jsonPath("$.availableGold").doesNotHaveJsonPath();
+                .jsonPath("$.availableGold").doesNotHaveJsonPath()
+                .jsonPath("$.itemId").doesNotHaveJsonPath();
         assertThat(count("members")).isEqualTo(1);
         assertThat(count("member_credentials")).isEqualTo(1);
         assertThat(gold("SELECT available_gold FROM wallets")).isEqualTo(1_000);
         assertThat(gold("SELECT reserved_gold FROM wallets")).isZero();
         assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isEqualTo(1_000);
+        assertStarterItemGrantedOnce();
         String hash = db.sql("SELECT password_hash FROM member_credentials WHERE login_id = 'knight_01'")
                 .map((row, metadata) -> row.get("password_hash", String.class)).one().block(WAIT);
         assertThat(hash).startsWith("$argon2id$").isNotEqualTo(PASSWORD);
@@ -85,10 +87,11 @@ class MemberSignupIntegrationTest {
         problem(post(session, MediaType.APPLICATION_JSON, BODY), 409, "MEMBER_LOGIN_ID_TAKEN")
                 .jsonPath("$.memberId").doesNotHaveJsonPath().jsonPath("$.retryable").isEqualTo(false);
         assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isEqualTo(1_000);
+        assertStarterItemGrantedOnce();
     }
 
     @Test
-    void concurrentCaseVariantsCommitOneWalletAndBonus() throws Exception {
+    void concurrentCaseVariantsCommitOneWalletBonusAndStarterItem() throws Exception {
         var first = csrf();
         var second = csrf();
         var a = CompletableFuture.supplyAsync(() -> status(first, BODY));
@@ -99,10 +102,11 @@ class MemberSignupIntegrationTest {
         assertThat(count("member_credentials")).isEqualTo(1);
         assertThat(count("wallets")).isEqualTo(1);
         assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isEqualTo(1_000);
+        assertStarterItemGrantedOnce();
     }
 
     @Test
-    void insufficientGoldCapacityCreatesZeroBalanceWallet() {
+    void insufficientGoldCapacityCreatesZeroBalanceWalletAndGrantsStarterItem() {
         execute("UPDATE gold_supply SET outstanding_gold = " + (GOLD_LIMIT - 999) + " WHERE id = 1");
         post(csrf(), MediaType.APPLICATION_JSON, BODY).expectStatus().isCreated();
 
@@ -110,21 +114,46 @@ class MemberSignupIntegrationTest {
         assertThat(gold("SELECT available_gold FROM wallets")).isZero();
         assertThat(gold("SELECT reserved_gold FROM wallets")).isZero();
         assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isEqualTo(GOLD_LIMIT - 999);
+        assertStarterItemGrantedOnce();
     }
 
     @Test
     void walletFailureRollsBackMemberCredentialsAndBonus() {
         execute("ALTER TABLE wallets ADD CONSTRAINT reject_new_wallet CHECK (available_gold < 0) NOT VALID");
         try {
-            problem(post(csrf(), MediaType.APPLICATION_JSON, BODY), 500, "MEMBER_SIGNUP_FAILED");
-            assertThat(count("members")).isZero();
-            assertThat(count("member_credentials")).isZero();
-            assertThat(count("wallets")).isZero();
-            assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isZero();
+            assertSignupWriteFailureRolledBack();
         } finally {
             execute("ALTER TABLE wallets DROP CONSTRAINT reject_new_wallet");
         }
         post(csrf(), MediaType.APPLICATION_JSON, BODY).expectStatus().isCreated();
+    }
+
+    /** 지갑과 Gold를 쓴 뒤 아이템 쓰기가 실패해도 같은 로그인 ID로 다시 가입할 수 있다. */
+    @Test
+    void starterItemInsertFailureRollsBackSignupAndAllowsRetry() {
+        execute("ALTER TABLE item_instances ADD CONSTRAINT reject_new_item CHECK (false) NOT VALID");
+        try {
+            assertSignupWriteFailureRolledBack();
+        } finally {
+            execute("ALTER TABLE item_instances DROP CONSTRAINT reject_new_item");
+        }
+        post(csrf(), MediaType.APPLICATION_JSON, BODY).expectStatus().isCreated();
+        assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isEqualTo(1_000);
+        assertStarterItemGrantedOnce();
+    }
+
+    /** INSERT SELECT가 0건을 쓰면 아이템을 지급하지 못한 가입으로 처리한다. */
+    @Test
+    void missingStarterItemDefinitionRollsBackSignup() {
+        execute("DELETE FROM item_definitions WHERE code = 'STARTER_DAWNPATH_SWORD'");
+        try {
+            assertSignupWriteFailureRolledBack();
+        } finally {
+            execute("""
+                    INSERT INTO item_definitions (code, name)
+                    VALUES ('STARTER_DAWNPATH_SWORD', '새벽길 연습검')
+                    """);
+        }
     }
 
     @Test
@@ -176,6 +205,7 @@ class MemberSignupIntegrationTest {
         }
         assertThat(count("members")).isZero();
         assertThat(count("wallets")).isZero();
+        assertThat(count("item_instances")).isZero();
         assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isZero();
     }
 
@@ -269,6 +299,25 @@ class MemberSignupIntegrationTest {
         return response.expectStatus().isEqualTo(status).expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
                 .expectBody().jsonPath("$.code").isEqualTo(code);
+    }
+
+    private void assertSignupWriteFailureRolledBack() {
+        problem(post(csrf(), MediaType.APPLICATION_JSON, BODY), 500, "MEMBER_SIGNUP_FAILED");
+        assertThat(count("members")).isZero();
+        assertThat(count("member_credentials")).isZero();
+        assertThat(count("wallets")).isZero();
+        assertThat(count("item_instances")).isZero();
+        assertThat(gold("SELECT outstanding_gold FROM gold_supply")).isZero();
+    }
+
+    private void assertStarterItemGrantedOnce() {
+        assertThat(count("item_instances")).isEqualTo(1);
+        assertThat(gold("""
+                SELECT count(*) FROM item_instances i
+                JOIN item_definitions d ON d.id = i.item_definition_id
+                JOIN member_credentials c ON c.member_id = i.owner_member_id
+                WHERE d.code = 'STARTER_DAWNPATH_SWORD' AND c.login_id = 'knight_01'
+                """)).isEqualTo(1);
     }
 
     private void execute(String sql) {

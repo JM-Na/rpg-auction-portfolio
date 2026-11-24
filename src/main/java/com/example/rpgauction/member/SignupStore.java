@@ -10,7 +10,7 @@ import reactor.core.publisher.Mono;
 
 /**
  * 가입의 PostgreSQL 쓰기 쿼리를 제공한다. 트랜잭션 경계는 {@link SignupService}가 관리하고,
- * 회원 행을 생성해 받은 ID를 자격 증명과 지갑에서 참조한다.
+ * 회원 행을 생성해 받은 ID를 자격 증명, 지갑과 지급 아이템에서 참조한다.
  */
 @Repository
 @RequiredArgsConstructor
@@ -18,6 +18,7 @@ class SignupStore {
 
     private static final long BONUS = 1_000;
     private static final long GOLD_LIMIT = 1_000_000_000_000_000L;
+    private static final String STARTER_ITEM_CODE = "STARTER_DAWNPATH_SWORD";
     private final DatabaseClient db;
 
     /** 트랜잭션에 한해 고정 락 대기 한도와 요청에서 남은 처리 시간을 적용한다. */
@@ -70,6 +71,16 @@ class SignupStore {
                 INSERT INTO wallets (member_id, available_gold, reserved_gold)
                 VALUES (:memberId, :bonus, 0)
                 """).bind("memberId", memberId).bind("bonus", bonus).fetch().rowsUpdated().then();
+    }
+
+    /** V7의 아이템 정의를 고유 코드로 찾아 지급한다. 정의가 누락되면 가입을 롤백한다. */
+    Mono<Void> grantStarterItem(long memberId) {
+        return db.sql("""
+                INSERT INTO item_instances (item_definition_id, owner_member_id)
+                SELECT id, :memberId FROM item_definitions WHERE code = :code
+                """).bind("memberId", memberId).bind("code", STARTER_ITEM_CODE)
+                .fetch().rowsUpdated().flatMap(rows -> rows == 1 ? Mono.empty()
+                        : Mono.error(new IllegalStateException("Missing signup starter item definition")));
     }
 
     record Member(long id, String displayName, Instant createdAt) {

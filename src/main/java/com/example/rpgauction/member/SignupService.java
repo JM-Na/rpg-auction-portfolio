@@ -16,7 +16,7 @@ import org.springframework.transaction.support.DefaultTransactionDefinition;
 import reactor.core.publisher.Mono;
 
 /**
- * 검증된 가입 입력의 비밀번호를 먼저 해싱하고, 회원·자격 증명·보너스·지갑을 한 트랜잭션에 저장한다.
+ * 검증된 가입 입력의 비밀번호를 먼저 해싱하고, 회원·자격 증명·보너스·지갑·아이템을 한 트랜잭션에 저장한다.
  * HTTP 응답에 필요한 회원 정보는 커밋이 완료된 뒤 컨트롤러로 넘긴다.
  */
 @Service
@@ -61,7 +61,7 @@ class SignupService {
         });
     }
 
-    /** 남은 시간으로 DB 제한을 걸고, 회원 → 자격 증명 → 보유량 → 지갑 순서로 쓴다. */
+    /** 남은 시간으로 DB 제한을 걸고, 회원 → 자격 증명 → 보유량 → 지갑 → 아이템 순서로 쓴다. */
     private Mono<SignupStore.Member> write(String loginId, String hash, String displayName, long deadline,
             AtomicReference<Phase> phase) {
         long remaining = deadline - System.nanoTime();
@@ -73,6 +73,7 @@ class SignupService {
                 .flatMap(member -> store.saveCredentials(member.id(), loginId, hash)
                         .then(Mono.defer(store::issueBonus))
                         .flatMap(bonus -> store.createWallet(member.id(), bonus))
+                        .then(Mono.defer(() -> store.grantStarterItem(member.id())))
                         .thenReturn(member))
                 .flatMap(member -> {
                     // 응답 타이머가 먼저 확정됐다면 커밋 경계로 진입하지 않는다.

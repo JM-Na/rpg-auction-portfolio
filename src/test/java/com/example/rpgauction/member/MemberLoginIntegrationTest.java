@@ -207,9 +207,7 @@ class MemberLoginIntegrationTest {
     void inventoryScopesEveryPageToTheSessionMemberAndSortsNumericIds() {
         var first = signedInMember("inventoryfirst");
         var second = signedInMember("inventorysecond");
-        inventory(first.session(), "/me/items").expectStatus().isOk()
-                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
-                .expectBody().json("{\"items\":[],\"nextCursor\":null}");
+        var starter = starterItem(first.session());
 
         long definition = db.sql("INSERT INTO item_definitions (code, name) VALUES ('TEST_INVENTORY', 'Iron Sword') RETURNING id")
                 .map((row, meta) -> row.get(0, Long.class)).one().block(WAIT);
@@ -222,13 +220,18 @@ class MemberLoginIntegrationTest {
         var page = client().get().uri("/me/items?limit=01").cookie("SESSION", first.session().cookie())
                 .header("X-Member-Id", Long.toString(second.id())).exchange().expectStatus().isOk()
                 .expectBody(InventoryPage.class).returnResult().getResponseBody();
-        assertThat(page.items()).containsExactly(new InventoryItem("9000", "TEST_INVENTORY", "Iron Sword",
+        assertThat(page.items()).containsExactly(starter);
+        assertThat(page.nextCursor()).isEqualTo(cursor("1|me-items|" + starter.itemId()));
+
+        var next = inventory(first.session(), "/me/items?limit=01&cursor=" + page.nextCursor()).expectStatus().isOk()
+                .expectBody(InventoryPage.class).returnResult().getResponseBody();
+        assertThat(next.items()).containsExactly(new InventoryItem("9000", "TEST_INVENTORY", "Iron Sword",
                 "AVAILABLE", null));
-        assertThat(page.nextCursor()).isEqualTo(cursor("1|me-items|9000"));
-        inventory(first.session(), "/me/items?cursor=" + page.nextCursor()).expectStatus().isOk().expectBody()
+        assertThat(next.nextCursor()).isEqualTo(cursor("1|me-items|9000"));
+        inventory(first.session(), "/me/items?cursor=" + next.nextCursor()).expectStatus().isOk().expectBody()
                 .jsonPath("$.items.length()").isEqualTo(1).jsonPath("$.items[0].itemId").isEqualTo("10000")
                 .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
-        inventory(second.session(), "/me/items?cursor=" + page.nextCursor()).expectStatus().isOk().expectBody()
+        inventory(second.session(), "/me/items?cursor=" + next.nextCursor()).expectStatus().isOk().expectBody()
                 .jsonPath("$.items.length()").isEqualTo(1).jsonPath("$.items[0].itemId").isEqualTo("9500");
     }
 
@@ -258,11 +261,15 @@ class MemberLoginIntegrationTest {
         }
     }
 
+    /** 가입 때 받은 검을 실제 HTTP로 조회·등록한 뒤 취소와 정산에서 보관과 소유권을 확인한다. */
     @Test
     void inventoryTracksHoldingAndOwnershipThroughCancellationAndSettlement() {
         var seller = signedInMember("inventoryseller");
         var buyer = signedInMember("inventorybuyer");
-        long item = item(seller.id());
+        var sellerStarter = starterItem(seller.session());
+        var buyerStarter = starterItem(buyer.session());
+        assertThat(buyerStarter.itemId()).isNotEqualTo(sellerStarter.itemId());
+        long item = Long.parseLong(sellerStarter.itemId());
 
         String cancelled = register(seller.session(), item);
         assertHolding(seller.session(), item, cancelled);
@@ -287,6 +294,8 @@ class MemberLoginIntegrationTest {
         inventory(seller.session(), "/me/items").expectStatus().isOk()
                 .expectBody().json("{\"items\":[],\"nextCursor\":null}");
         assertAvailable(buyer.session(), item);
+        assertThat(inventoryPage(buyer.session()).items()).extracting(InventoryItem::itemId)
+                .containsExactlyInAnyOrder(sellerStarter.itemId(), buyerStarter.itemId());
     }
 
     /** 가입 보너스, 정상적인 0 Gold와 헤더로 조회 대상을 바꿀 수 없는지 실제 세션으로 검증한다. */
@@ -805,13 +814,29 @@ class MemberLoginIntegrationTest {
     }
 
     private void assertAvailable(Csrf session, long item) {
-        var page = inventory(session, "/me/items").expectStatus().isOk()
-                .expectBody(InventoryPage.class).returnResult().getResponseBody();
+        assertThat(inventoryPage(session).items()).filteredOn(row -> row.itemId().equals(Long.toString(item)))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.status()).isEqualTo("AVAILABLE");
+                    assertThat(row.holdingAuctionId()).isNull();
+                });
+    }
+
+    private InventoryItem starterItem(Csrf session) {
+        var page = inventoryPage(session);
         assertThat(page.items()).singleElement().satisfies(row -> {
-            assertThat(row.itemId()).isEqualTo(Long.toString(item));
+            assertThat(row.itemCode()).isEqualTo("STARTER_DAWNPATH_SWORD");
+            assertThat(row.itemName()).isEqualTo("새벽길 연습검");
             assertThat(row.status()).isEqualTo("AVAILABLE");
             assertThat(row.holdingAuctionId()).isNull();
         });
+        assertThat(page.nextCursor()).isNull();
+        return page.items().getFirst();
+    }
+
+    private InventoryPage inventoryPage(Csrf session) {
+        return Objects.requireNonNull(inventory(session, "/me/items").expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody(InventoryPage.class).returnResult().getResponseBody());
     }
 
     private record SignedInMember(long id, Csrf session) {
