@@ -1,0 +1,37 @@
+# 프론트엔드 로컬 실행
+
+React·TypeScript·Vite 앱이다. [`frontend/.node-version`](.node-version)의 Node.js `24.22.3`과 이 배포판에 포함된 npm을 사용한다. 아래 명령은 저장소 루트에서 실행한다.
+
+## 개발 서버와 API
+
+1. 로컬 PostgreSQL을 `docker compose up -d --wait`로 준비한다.
+2. 별도 터미널에서 백엔드를 시작한다. 기본 주소는 `http://127.0.0.1:8080`이다.
+3. 프론트 의존성을 설치하고 개발 서버를 시작한다.
+
+| 작업 | Windows PowerShell | Linux / macOS |
+| --- | --- | --- |
+| 백엔드 시작 | `.\gradlew.bat bootRun` | `bash ./gradlew bootRun` |
+| 프론트 설치 | `npm.cmd --prefix frontend ci` | `npm --prefix frontend ci` |
+| 프론트 시작 | `npm.cmd --prefix frontend run dev` | `npm --prefix frontend run dev` |
+| 프론트 검사 | `npm.cmd --prefix frontend run check` | `npm --prefix frontend run check` |
+
+브라우저에서 `http://127.0.0.1:5173/market`을 연다. Vite는 `/`, `/market`, `/account`, `/login`에서 같은 React 앱 진입점을 제공한다. `/auctions`, `/auth`, `/me`, `/members`와 각 하위 경로는 기존 API로 전달한다. 클라이언트는 `fetch('/auctions')`처럼 상대 경로를 사용한다. 프록시는 API의 상태와 본문, `Set-Cookie`, `Location`, `Retry-After`, `Cache-Control` 헤더를 전달한다.
+
+백엔드 포트를 바꿔 실행할 때는 `frontend/.env.local`에 개발 프록시 대상을 지정하고 Vite를 다시 시작한다.
+
+```dotenv
+RPG_AUCTION_API_TARGET=http://127.0.0.1:18081
+```
+
+## 검사와 CI
+
+`check`는 ESLint, TypeScript 타입 검사, 프록시 테스트, Vite 빌드를 순서대로 실행한다. 프록시 테스트는 실제 Vite 개발 서버와 테스트용 HTTP 백엔드를 임시 루프백 포트에서 실행한다. 화면·API 경로, 검색 쿼리, 세션 쿠키와 CSRF 헤더, API 응답 상태와 헤더를 확인한다.
+
+`Frontend build and test`는 `main` 대상 PR과 `main` 푸시에서 프론트 코드나 다음 공유 파일이 변경될 때 동일한 `npm ci`와 `check`를 실행한다.
+
+- `frontend/**`
+- `.github/workflows/frontend-ci.yml`
+- `docs/frontend-ux.md`
+- `docs/auction-query-api.md`
+
+루트의 `Build and test`는 기존 백엔드 검사를 담당한다. [프론트 개발 설계](../docs/monorepo-development-design.md) · [경매 목록 API](../docs/auction-query-api.md)
