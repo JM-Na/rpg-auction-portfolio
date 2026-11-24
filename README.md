@@ -68,6 +68,6 @@ Java 21과 Docker Desktop의 로컬 Linux 엔진을 준비한 뒤, 저장소 루
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-local-auction.ps1
 ```
 
-전용 Compose DB와 임시 앱으로 회원 가입, 샘플 아이템 등록, 입찰, 정산을 확인합니다. DB 포트는 `15432`, 앱 포트는 `18081`이며 둘 다 루프백에 바인딩됩니다. 실행 결과에 경매·입찰·아이템 ID가 표시됩니다. 앱은 종료하고 전용 DB와 이전 실행 결과는 보존합니다. [로컬 경매 시나리오](docs/local-auction-scenario.md)
+전용 Compose DB와 임시 앱으로 회원 가입, 가입 때 받은 새벽길 연습검 등록, 입찰, 자동 정산을 확인합니다. DB 포트는 `15432`, 앱 포트는 `18081`이며 둘 다 루프백에 바인딩됩니다. 실행 결과에 경매·입찰·아이템 ID와 지갑 잔액이 표시됩니다. 앱은 종료하고 전용 DB와 이전 실행 결과는 보존합니다. [로컬 경매 시나리오](docs/local-auction-scenario.md)
 
 개발은 이슈 단위로 진행하며 PR에서 전체 빌드와 테스트를 실행합니다. [개발 워크플로](docs/development-workflow.md) · [에이전트 작업 규칙](AGENTS.md)

@@ -111,6 +111,15 @@ function Assert-Wallet($Member, [long]$Available, [long]$Reserved) {
     Assert-Equal $wallet.availableGold $Available 'Available Gold'
     Assert-Equal $wallet.reservedGold $Reserved 'Reserved Gold'
     Assert-Equal $wallet.totalGold ($Available + $Reserved) 'Total Gold'
+    $wallet
+}
+
+function Get-StarterItem($Member) {
+    $items = @((Invoke-Api 'GET' '/me/items' 200 $Member.Session).Body.items)
+    Assert-Equal $items.Count 1 'Initial inventory size'
+    Assert-Equal $items[0].itemCode 'STARTER_DAWNPATH_SWORD' 'Signup item code'
+    Assert-Equal $items[0].status 'AVAILABLE' 'Signup item status'
+    $items[0]
 }
 
 function Get-ScenarioItem($Member) {
@@ -184,20 +193,17 @@ try {
     } until ($ready -or $startup.Elapsed.TotalSeconds -ge 45)
     if (-not $ready) { throw 'Scenario app did not start within 45 seconds.' }
     Assert-Equal (Invoke-ScenarioSql "SELECT count(*) FROM flyway_schema_history WHERE success AND version = '1'") '1' 'Flyway V1 applied'
+    Assert-Equal (Invoke-ScenarioSql "SELECT count(*) FROM flyway_schema_history WHERE success AND version = '7'") '1' 'Flyway V7 applied'
 
     $seller = New-ScenarioMember "sc_s_$runId"
     $bidder = New-ScenarioMember "sc_b_$runId"
-    Assert-Wallet $seller 1000 0
-    Assert-Wallet $bidder 1000 0
-    $itemId = Get-NumericId (Invoke-ScenarioSql @"
-WITH definition AS (
-    INSERT INTO item_definitions (code, name) VALUES ('scenario_$runId', 'Scenario Sword') RETURNING id
-)
-INSERT INTO item_instances (item_definition_id, owner_member_id)
-SELECT id, $($seller.Id) FROM definition
-RETURNING id
-"@) 'Sample item ID'
-    Assert-Equal (Get-ScenarioItem $seller).status 'AVAILABLE' 'Initial seller item'
+    $initialSellerWallet = Assert-Wallet $seller 1000 0
+    $initialBidderWallet = Assert-Wallet $bidder 1000 0
+    $sellerStarter = Get-StarterItem $seller
+    $bidderStarter = Get-StarterItem $bidder
+    $itemId = Get-NumericId $sellerStarter.itemId 'Seller signup item ID'
+    $bidderItemId = Get-NumericId $bidderStarter.itemId 'Bidder signup item ID'
+    if ($itemId -ceq $bidderItemId) { throw 'The seller and bidder have the same signup item.' }
 
     $registration = Invoke-Api 'POST' '/auctions' 201 $seller.Session @{
         itemId = $itemId; startingBidGold = 500; durationHours = 12; requestId = [Guid]::NewGuid().ToString()
@@ -232,7 +238,7 @@ RETURNING a.id
     $history = (Invoke-Api 'GET' '/me/bids' 200 $bidder.Session).Body
     Assert-Equal @($history.items).Count 1 'Bid history count'
     Assert-Bid $history.items[0] $accepted.Body
-    Assert-Wallet $bidder 500 500
+    $reservedWallet = Assert-Wallet $bidder 500 500
 
     Assert-Equal (Invoke-ScenarioSql @"
 UPDATE auctions a SET ends_at = b.accepted_at + interval '1 microsecond'
@@ -251,14 +257,47 @@ RETURNING a.id
     Assert-Equal $result.status 'CLOSED' "Settlement status (last phase $($result.phase))"
     Assert-Equal $result.phase 'SOLD' 'Settlement phase'
     Assert-Equal $result.highestBidGold 500 'Settled price'
-    Assert-Wallet $seller 1500 0
-    Assert-Wallet $bidder 500 0
+    if (-not $result.finalizedAt) { throw 'The settled auction has no finalization time.' }
+    $sellerWallet = Assert-Wallet $seller 1500 0
+    $bidderWallet = Assert-Wallet $bidder 500 0
+    $totalGold = $sellerWallet.totalGold + $bidderWallet.totalGold
+    Assert-Equal $totalGold ($initialSellerWallet.totalGold + $initialBidderWallet.totalGold) 'Combined Gold'
     if ($null -ne (Get-ScenarioItem $seller)) { throw 'The seller still owns the settled item.' }
-    Assert-Equal (Get-ScenarioItem $bidder).status 'AVAILABLE' 'Winner item after settlement'
-    Assert-Bid (Invoke-Api 'GET' $bidPath 200 $bidder.Session).Body $accepted.Body
+    $wonItem = Get-ScenarioItem $bidder
+    Assert-Equal $wonItem.status 'AVAILABLE' 'Winner item after settlement'
+    Assert-Equal $wonItem.itemCode $sellerStarter.itemCode 'Winner item code'
+    Assert-Equal $wonItem.holdingAuctionId $null 'Winner item holding auction ID'
+    Assert-Equal (Invoke-ScenarioSql "SELECT owner_member_id FROM item_instances WHERE id = $itemId") $bidder.Id 'Settled item owner ID'
 
-    [pscustomobject]@{ runId = $runId; sellerId = $seller.Id; bidderId = $bidder.Id;
-        itemId = $itemId; auctionId = $auctionId; bidId = $bidId; phase = $result.phase }
+    $sold = @((Invoke-Api 'GET' '/me/auctions?phase=SOLD' 200 $seller.Session).Body.items)
+    Assert-Equal $sold.Count 1 'Seller sold auction count'
+    foreach ($field in @('auctionId', 'itemId', 'status', 'phase', 'highestBidGold', 'finalizedAt')) {
+        Assert-Equal $sold[0].$field $result.$field "Seller auction $field"
+    }
+    Assert-Bid (Invoke-Api 'GET' $bidPath 200 $bidder.Session).Body $accepted.Body
+    $settledHistory = (Invoke-Api 'GET' '/me/bids' 200 $bidder.Session).Body
+    Assert-Equal @($settledHistory.items).Count 1 'Settled bid history count'
+    Assert-Bid $settledHistory.items[0] $accepted.Body
+
+    [pscustomobject]@{
+        runId = $runId
+        sellerId = $seller.Id
+        bidderId = $bidder.Id
+        itemId = $itemId
+        itemCode = $sellerStarter.itemCode
+        bidderItemId = $bidderItemId
+        auctionId = $auctionId
+        bidId = $bidId
+        acceptedAt = $accepted.Body.acceptedAt
+        finalizedAt = $result.finalizedAt
+        status = $result.status
+        phase = $result.phase
+        highestBidGold = $result.highestBidGold
+        reservedWallet = $reservedWallet
+        sellerWallet = $sellerWallet
+        bidderWallet = $bidderWallet
+        totalGold = $totalGold
+    }
 }
 catch {
     throw "Scenario $runId failed (members=$($createdMembers -join ','), item=$itemId, auction=$auctionId). $($_.Exception.Message) App logs: $logs"
