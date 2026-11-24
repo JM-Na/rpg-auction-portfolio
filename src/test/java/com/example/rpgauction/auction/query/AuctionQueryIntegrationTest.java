@@ -2,8 +2,10 @@ package com.example.rpgauction.auction.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.Base64;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -110,6 +112,72 @@ class AuctionQueryIntegrationTest {
                 .expectBody().json("{\"items\":[],\"nextCursor\":null}");
     }
 
+    /** PostgreSQL의 실제 이름 검색과 기본 단계·선택 단계의 조합을 확인한다. */
+    @Test
+    void searchesLiteralSubstringsWithinTheRequestedPhase() {
+        long sword = auction("철제 장검 Iron  Sword", "OPEN", now, now.plusHours(1));
+        long waiting = auction("훈련 검 Sword", "OPEN", now.plusHours(1), now.plusHours(13));
+        long literal = auction("장식 %_\\ Banner", "OPEN", now, now.plusHours(2));
+        auction("장식 XX Banner", "OPEN", now, now.plusHours(3));
+
+        assertOnlySearchResult("검", sword);
+        assertOnlySearchResult("\t iRoN  sWoRD \t", sword);
+        for (String symbol : new String[] {"%", "_", "\\", "%_\\"}) {
+            assertOnlySearchResult(symbol, literal);
+        }
+        client.get().uri("/auctions?q={q}", "Iron Sword").exchange().expectStatus().isOk()
+                .expectBody().json("{\"items\":[],\"nextCursor\":null}");
+        client.get().uri("/auctions?phase=WAITING&q={q}", "검").exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0].auctionId").isEqualTo(Long.toString(waiting));
+    }
+
+    /** 동일 조건의 검색 페이지를 이어 읽고 다른 조건이나 기존 커서를 잘못 섞으면 거절한다. */
+    @Test
+    void searchCursorUsesNormalizedNameAndPreservesLegacyCursorsWithoutSearch() {
+        var end = now.plusHours(1).withNano(123_456_000);
+        long first = auction("Iron Sword", "OPEN", now, end);
+        long unrelated = auction("Iron Shield", "OPEN", now, end);
+        long last = auction("Steel Sword", "OPEN", now, end);
+
+        var next = new AtomicReference<String>();
+        client.get().uri("/auctions?limit=1&q={q}", " Sword ").exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0].auctionId").isEqualTo(Long.toString(first))
+                .jsonPath("$.nextCursor").value(String.class, next::set);
+        assertThat(next.get()).isNotBlank();
+        client.get().uri("/auctions?phase=BIDDING&q=sWoRd&cursor={cursor}", next.get())
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0].auctionId").isEqualTo(Long.toString(last))
+                .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
+        assertInvalidSearchCursor("/auctions?q=shield&cursor={cursor}", next.get());
+        assertInvalidSearchCursor("/auctions?q=sword&phase=WAITING&cursor={cursor}", next.get());
+        assertInvalidSearchCursor("/auctions?cursor={cursor}", next.get());
+
+        String legacy = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                ("1|BIDDING|" + end.toInstant() + "|" + first).getBytes(StandardCharsets.UTF_8));
+        client.get().uri("/auctions?cursor={cursor}", legacy).exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(2)
+                .jsonPath("$.items[0].auctionId").isEqualTo(Long.toString(unrelated))
+                .jsonPath("$.items[1].auctionId").isEqualTo(Long.toString(last))
+                .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
+        assertInvalidSearchCursor("/auctions?q=sword&cursor={cursor}", legacy);
+    }
+
+    private void assertOnlySearchResult(String term, long auctionId) {
+        client.get().uri("/auctions?q={q}", term).exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0].auctionId").isEqualTo(Long.toString(auctionId));
+    }
+
+    private void assertInvalidSearchCursor(String uri, String cursor) {
+        client.get().uri(uri, cursor).exchange().expectStatus().isBadRequest().expectBody()
+                .jsonPath("$.code").isEqualTo("AUCTION_QUERY_INVALID_REQUEST")
+                .jsonPath("$.errors[0].field").isEqualTo("cursor")
+                .jsonPath("$.errors[0].code").isEqualTo("INVALID_CURSOR");
+    }
+
     /** V6 적용 후 실제 페이지 SQL의 전체 단계·후속 페이지·필터 실행 계획을 확인한다. */
     @Test
     void sellerPagesUseTheV6IndexForUnfilteredPagination() {
@@ -171,13 +239,17 @@ class AuctionQueryIntegrationTest {
     }
 
     private long auction(String status, OffsetDateTime starts, OffsetDateTime ends) {
+        return auction("Sword", status, starts, ends);
+    }
+
+    private long auction(String itemName, String status, OffsetDateTime starts, OffsetDateTime ends) {
         return number(db.sql("""
                 INSERT INTO auctions (seller_id, item_id, starting_bid_gold, status,
                                       listed_at, starts_at, ends_at, finalized_at)
                 VALUES (:seller, :item, 500, :status, :listed, :starts, :ends,
                         CASE WHEN :status = 'OPEN' THEN NULL ELSE :now END)
                 RETURNING id
-                """).bind("seller", seller).bind("item", item()).bind("status", status)
+                """).bind("seller", seller).bind("item", item(itemName)).bind("status", status)
                 .bind("listed", starts.minusMinutes(5)).bind("starts", starts).bind("ends", ends)
                 .bind("now", now));
     }
@@ -198,8 +270,12 @@ class AuctionQueryIntegrationTest {
     }
 
     private long item() {
-        long definition = number(db.sql("INSERT INTO item_definitions (code, name) VALUES (:code, 'Sword') RETURNING id")
-                .bind("code", UUID.randomUUID().toString()));
+        return item("Sword");
+    }
+
+    private long item(String name) {
+        long definition = number(db.sql("INSERT INTO item_definitions (code, name) VALUES (:code, :name) RETURNING id")
+                .bind("code", UUID.randomUUID().toString()).bind("name", name));
         return number(db.sql("""
                 INSERT INTO item_instances (item_definition_id, owner_member_id) VALUES (:definition, :owner) RETURNING id
                 """).bind("definition", definition).bind("owner", seller));

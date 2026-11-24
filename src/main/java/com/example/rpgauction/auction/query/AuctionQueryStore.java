@@ -36,18 +36,28 @@ class AuctionQueryStore {
 
     private final DatabaseClient db;
 
-    /** 마감 시각과 숫자 ID를 함께 비교해 같은 마감 시각의 경매도 일관된 순서로 이어 읽는다. */
-    Flux<Auction> list(Phase phase, int limit, Position after) {
-        String boundary = after == null ? "" : " AND (ends_at, id) > (:endsAt, :id)";
-        var query = db.sql("SELECT * FROM (" + AUCTIONS + " WHERE a.status = :status) AS auctions"
-                + " WHERE phase = :phase" + boundary + " ORDER BY ends_at, id LIMIT :limit")
+    /** 선택적인 이름 검색과 단계 조건을 적용한 뒤 마감 시각·ID 순서로 읽는다. */
+    Flux<Auction> list(Phase phase, String name, int limit, Position after) {
+        var query = db.sql(publicPageSql(name != null, after != null))
                 .bind("status", phase.status)
                 .bind("phase", phase.name())
                 .bind("limit", limit);
+        if (name != null) {
+            query = query.bind("name", name);
+        }
         if (after != null) {
             query = query.bind("endsAt", after.endsAt().atOffset(ZoneOffset.UTC)).bind("id", after.id());
         }
         return query.map((row, metadata) -> read(row)).all();
+    }
+
+    /** 영문만 접은 뒤 문자열 위치를 찾으므로 입력의 %, _, 역슬래시도 문자 그대로 비교한다. */
+    private static String publicPageSql(boolean searched, boolean after) {
+        String search = searched ? " AND strpos(translate(d.name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+                + " 'abcdefghijklmnopqrstuvwxyz'), :name) > 0" : "";
+        String boundary = after ? " AND (ends_at, id) > (:endsAt, :id)" : "";
+        return "SELECT * FROM (" + AUCTIONS + " WHERE a.status = :status" + search + ") AS auctions"
+                + " WHERE phase = :phase" + boundary + " ORDER BY ends_at, id LIMIT :limit";
     }
 
     /** 각 페이지의 판매자 범위는 세션 회원 ID로 고정하고 커서는 정렬 위치에만 사용한다. */

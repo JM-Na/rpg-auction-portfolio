@@ -5,6 +5,8 @@ import static com.example.rpgauction.web.AuctionHttp.positiveId;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,7 +41,8 @@ import reactor.core.publisher.Mono;
 class AuctionQueryController {
 
     private static final Logger log = LoggerFactory.getLogger(AuctionQueryController.class);
-    private static final Set<String> PARAMETERS = Set.of("phase", "limit", "cursor");
+    private static final Set<String> PARAMETERS = Set.of("q", "phase", "limit", "cursor");
+    private static final Base64.Encoder CURSOR_ENCODER = Base64.getUrlEncoder().withoutPadding();
     private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(5);
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 100;
@@ -50,7 +53,7 @@ class AuctionQueryController {
 
     private final AuctionQueryStore store;
 
-    /** 진행 단계·페이지 크기·커서를 검증한 뒤 필터와 정렬을 스토어에 맡긴다. */
+    /** 이름 검색어·진행 단계·페이지 조건을 검증한 뒤 스토어에 전달한다. */
     @GetMapping("/auctions")
     Mono<ResponseEntity<?>> list(@RequestParam MultiValueMap<String, String> params) {
         for (var param : params.entrySet()) {
@@ -60,6 +63,12 @@ class AuctionQueryController {
             if (param.getValue().size() != 1) {
                 return invalid(param.getKey(), "DUPLICATE_PARAMETER");
             }
+        }
+
+        String rawName = params.getFirst("q");
+        String name = params.containsKey("q") ? normalizeName(rawName == null ? "" : rawName) : null;
+        if (name != null && (name.isEmpty() || name.indexOf('\0') >= 0)) {
+            return invalid("q", "INVALID_QUERY");
         }
 
         String rawPhase = params.getFirst("phase");
@@ -84,14 +93,15 @@ class AuctionQueryController {
         }
 
         String rawCursor = params.getFirst("cursor");
-        Position position = rawCursor == null ? null : decode(rawCursor, phase);
+        String prefix = cursorPrefix(phase, name);
+        Position position = rawCursor == null ? null : decode(rawCursor, prefix);
         if (params.containsKey("cursor") && position == null) {
             return invalid("cursor", "INVALID_CURSOR");
         }
         int pageSize = limit;
         // 한 건을 더 읽어 추가 페이지가 있는지 확인한다. 응답에는 요청한 크기만큼만 담는다.
-        return Flux.defer(() -> store.list(phase, pageSize + 1, position)).collectList()
-                .<ResponseEntity<?>>map(rows -> success(page(rows, phase, pageSize)))
+        return Flux.defer(() -> store.list(phase, name, pageSize + 1, position)).collectList()
+                .<ResponseEntity<?>>map(rows -> success(page(rows, prefix, pageSize)))
                 .timeout(QUERY_TIMEOUT)
                 .onErrorResume(this::queryError);
     }
@@ -111,13 +121,13 @@ class AuctionQueryController {
                 .onErrorResume(this::queryError);
     }
 
-    private static Page page(List<Auction> rows, Phase phase, int limit) {
+    private static Page page(List<Auction> rows, String prefix, int limit) {
         var visible = rows.subList(0, Math.min(rows.size(), limit));
         String nextCursor = null;
         if (rows.size() > limit) {
             // 다음 페이지는 초과 조회한 행이 아니라 실제로 반환한 마지막 행의 다음 위치부터 읽는다.
             var last = visible.getLast();
-            nextCursor = encode(phase, new Position(last.endsAt(), last.id()));
+            nextCursor = encode(prefix, new Position(last.endsAt(), last.id()));
         }
         return new Page(visible.stream().map(AuctionQueryController::summary).toList(), nextCursor);
     }
@@ -145,31 +155,59 @@ class AuctionQueryController {
         return fields;
     }
 
-    /** 다음 요청에서 검증할 버전과 단계, 정렬에 사용하는 마감 시각과 숫자 ID를 커서에 담는다. */
-    private static String encode(Phase phase, Position position) {
-        String payload = "1|" + phase.name() + "|" + position.endsAt() + "|" + position.id();
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8));
+    /** 앞뒤 공백을 제거하고, DB 이름 검색과 동일하게 영문 A–Z만 소문자로 바꾼다. */
+    private static String normalizeName(String rawName) {
+        var name = new StringBuilder(rawName.strip());
+        for (int index = 0; index < name.length(); index++) {
+            char letter = name.charAt(index);
+            if (letter >= 'A' && letter <= 'Z') {
+                name.setCharAt(index, Character.toLowerCase(letter));
+            }
+        }
+        return name.toString();
+    }
+
+    /** 이름 없이 조회하는 v1 형식을 유지한다. 검색용 v2는 길이가 일정한 검색어 해시를 담는다. */
+    private static String cursorPrefix(Phase phase, String name) {
+        if (name == null) {
+            return "1|" + phase.name() + "|";
+        }
+        try {
+            var hash = MessageDigest.getInstance("SHA-256").digest(name.getBytes(StandardCharsets.UTF_8));
+            return "2|" + phase.name() + "|" + CURSOR_ENCODER.encodeToString(hash) + "|";
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
+    /** 조회 조건과 정렬에 쓰는 마감 시각·숫자 ID로 커서를 만든다. */
+    private static String encode(String prefix, Position position) {
+        String payload = prefix + position.endsAt() + "|" + position.id();
+        return CURSOR_ENCODER.encodeToString(payload.getBytes(StandardCharsets.UTF_8));
     }
 
     /** 현재 필터에 속한 정규 형식의 커서만 허용하고 PostgreSQL 정렬에 쓸 정밀도를 검사한다. */
-    private static Position decode(String cursor, Phase phase) {
+    private static Position decode(String cursor, String prefix) {
         if (cursor.length() > 160) {
             return null;
         }
         try {
             String payload = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
-            String[] parts = payload.split("\\|", -1);
-            if (parts.length != 4 || !parts[0].equals("1") || !parts[1].equals(phase.name())) {
+            if (!payload.startsWith(prefix)) {
                 return null;
             }
-            Instant endsAt = Instant.parse(parts[2]);
-            Long id = positiveId(parts[3]);
+            String[] positionFields = payload.substring(prefix.length()).split("\\|", -1);
+            if (positionFields.length != 2) {
+                return null;
+            }
+            Instant endsAt = Instant.parse(positionFields[0]);
+            Long id = positiveId(positionFields[1]);
             if (id == null || endsAt.isBefore(MIN_TIMESTAMP) || !endsAt.isBefore(END_TIMESTAMP)
                     || endsAt.getNano() % 1000 != 0) {
                 return null;
             }
             var position = new Position(endsAt, id);
-            return encode(phase, position).equals(cursor) ? position : null;
+            return encode(prefix, position).equals(cursor) ? position : null;
         } catch (IllegalArgumentException | DateTimeException exception) {
             return null;
         }

@@ -1,14 +1,18 @@
 package com.example.rpgauction.auction.query;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.example.rpgauction.auction.query.AuctionQueryStore.Auction;
 import com.example.rpgauction.auction.query.AuctionQueryStore.Phase;
+import com.example.rpgauction.auction.query.AuctionQueryStore.Position;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -39,10 +43,15 @@ class AuctionQueryControllerTest {
             "/auctions?limit=1&limit=2, limit, DUPLICATE_PARAMETER",
             "/auctions?cursor=broken, cursor, INVALID_CURSOR",
             "/auctions?cursor=, cursor, INVALID_CURSOR",
+            "/auctions?q=, q, INVALID_QUERY",
+            "/auctions?q, q, INVALID_QUERY",
+            "/auctions?q=%20%09%20, q, INVALID_QUERY",
+            "/auctions?q=sword%00, q, INVALID_QUERY",
+            "/auctions?q=sword&q=shield, q, DUPLICATE_PARAMETER",
             "/auctions?status=OPEN, status, UNKNOWN_PARAMETER"
     })
     void invalidInputsReturnFieldErrors(String uri, String field, String code) {
-        client.get().uri(uri).exchange().expectStatus().isBadRequest()
+        client.get().uri(URI.create(uri)).exchange().expectStatus().isBadRequest()
                 .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
                 .expectBody()
@@ -56,11 +65,35 @@ class AuctionQueryControllerTest {
 
     @Test
     void defaultListReturnsAnEmptyUncachedPage() {
-        when(store.list(Phase.BIDDING, 21, null)).thenReturn(Flux.empty());
+        when(store.list(Phase.BIDDING, null, 21, null)).thenReturn(Flux.empty());
 
         client.get().uri("/auctions").exchange().expectStatus().isOk()
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
                 .expectBody().json("{\"items\":[],\"nextCursor\":null}");
+    }
+
+    /** 긴 한글 검색어와 가장 긴 단계 이름에서도 발급된 커서를 다음 요청에서 받는다. */
+    @Test
+    void searchCursorFitsExistingLimitAndRoundTrips() {
+        String name = "긴검".repeat(70);
+        Instant end = Instant.parse("2026-11-21T05:00:00.123456Z");
+        long firstId = Long.MAX_VALUE - 1;
+        var first = new Auction(firstId, 1L, name, "OPEN", Phase.PENDING_SETTLEMENT, 500, null,
+                end.minusSeconds(600), end.minusSeconds(300), end, null);
+        var second = new Auction(Long.MAX_VALUE, 2L, name, "OPEN", Phase.PENDING_SETTLEMENT, 500, null,
+                end.minusSeconds(600), end.minusSeconds(300), end, null);
+        when(store.list(Phase.PENDING_SETTLEMENT, name, 2, null)).thenReturn(Flux.just(first, second));
+        when(store.list(Phase.PENDING_SETTLEMENT, name, 2, new Position(end, firstId))).thenReturn(Flux.just(second));
+
+        var cursor = new AtomicReference<String>();
+        client.get().uri("/auctions?phase=PENDING_SETTLEMENT&limit=1&q={name}", name).exchange()
+                .expectStatus().isOk().expectBody().jsonPath("$.nextCursor").value(String.class, value -> {
+                    assertThat(value.length()).isBetween(1, 160);
+                    cursor.set(value);
+                });
+        client.get().uri("/auctions?phase=PENDING_SETTLEMENT&limit=1&q={name}&cursor={cursor}", name, cursor.get())
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.items[0].auctionId").isEqualTo(Long.toString(Long.MAX_VALUE));
     }
 
     @Test
@@ -122,7 +155,7 @@ class AuctionQueryControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"/auctions", "/auctions/1"})
     void querySetupFailureReturnsGenericProblem(String uri) {
-        when(store.list(Phase.BIDDING, 21, null)).thenThrow(new IllegalStateException("query setup failed"));
+        when(store.list(Phase.BIDDING, null, 21, null)).thenThrow(new IllegalStateException("query setup failed"));
         when(store.find(1)).thenThrow(new IllegalStateException("query setup failed"));
 
         client.get().uri(uri).exchange().expectStatus().isEqualTo(500)
