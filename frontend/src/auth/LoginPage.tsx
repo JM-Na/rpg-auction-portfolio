@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { loginDestination } from '../market/marketRoutes';
+import { loginDestination, myBidsPath } from '../market/marketRoutes';
 import { AuthRequestError, fetchCsrf, postLogin } from './authApi';
 import '../market/market.css';
 
@@ -111,6 +111,8 @@ export function LoginPage() {
   }
 
   const disabled = busy || retryAt !== null;
+  const destinationLabel = destination === '/market' ? '경매 목록으로'
+    : destination === myBidsPath ? '내 입찰 내역으로' : '경매 상세로';
 
   return (
     <main className="market">
@@ -121,7 +123,7 @@ export function LoginPage() {
         </div>
       </header>
       <div className="market-content market-login-content">
-        <a className="market-back" href={destination}>{destination === '/market' ? '경매 목록으로' : '경매 상세로'}</a>
+        <a className="market-back" href={destination}>{destinationLabel}</a>
         <div className="market-login-panel">
           {authenticated && notice && (
             <button className="market-primary" type="button" disabled={disabled} onClick={() => void retryToken()}>

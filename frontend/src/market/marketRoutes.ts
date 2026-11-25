@@ -1,3 +1,5 @@
+export const myBidsPath = '/account/bids';
+
 export function detailRouteId(pathname: string) {
   return /^\/market\/([^/]+)\/?$/.exec(pathname)?.[1];
 }
@@ -29,12 +31,16 @@ function detailReturnPath(path: string) {
   return `/market/${auctionId}${search ? `?${search}` : ''}`;
 }
 
+function returnPath(path: string) {
+  return path === myBidsPath ? myBidsPath : detailReturnPath(path);
+}
+
 export function loginHref(pathname: string, search: string) {
-  const returnTo = detailReturnPath(pathname + search);
+  const returnTo = returnPath(pathname + search);
   return returnTo === null ? '/login' : `/login?${new URLSearchParams({ returnTo })}`;
 }
 
 export function loginDestination(search: string) {
   const targets = new URLSearchParams(search).getAll('returnTo');
-  return targets.length === 1 ? detailReturnPath(targets[0]) ?? '/market' : '/market';
+  return targets.length === 1 ? returnPath(targets[0]) ?? '/market' : '/market';
 }

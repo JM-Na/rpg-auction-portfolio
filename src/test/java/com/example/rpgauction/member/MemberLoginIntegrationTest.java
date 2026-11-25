@@ -431,7 +431,7 @@ class MemberLoginIntegrationTest {
                 .expectHeader().valueEquals(HttpHeaders.LOCATION, location)
                 .expectBody(BidReceipt.class).isEqualTo(receipt);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
-        assertSingleListedBid(bidder.session(), receipt);
+        assertSingleListedBid(bidder.session(), bidder.id(), receipt);
 
         placeBid(other.session(), auction, UUID.randomUUID(), 600);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
@@ -447,7 +447,7 @@ class MemberLoginIntegrationTest {
         setAuctionTime(auction, true);
         assertThat(settlement.settle(auctionId(auction)).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
-        assertSingleListedBid(bidder.session(), receipt);
+        assertSingleListedBid(bidder.session(), bidder.id(), receipt);
     }
 
     /** 동률과 마이크로초 차이를 넘는 페이지에서도 세션 회원의 입찰만 읽는다. */
@@ -458,7 +458,9 @@ class MemberLoginIntegrationTest {
         var other = signedInMember("bidlistother");
         long auction = auctionId(register(seller.session(), item(seller.id())));
         myBids(owner.session(), "/me/bids").exchange().expectStatus().isOk()
-                .expectBody().json("{\"items\":[],\"nextCursor\":null}", JsonCompareMode.STRICT);
+                .expectBody().json("""
+                        {"memberId":"%d","items":[],"nextCursor":null}
+                        """.formatted(owner.id()), JsonCompareMode.STRICT);
 
         var time = OffsetDateTime.parse("2026-11-21T05:00:00.123456Z");
         long newer = insertBidHistory(auction, owner.id(), time.plusNanos(1_000));
@@ -470,20 +472,24 @@ class MemberLoginIntegrationTest {
 
         var first = readBidPage(myBids(owner.session(), "/me/bids?limit=02")
                 .header("X-Member-Id", Long.toString(other.id())).exchange());
+        assertThat(first.memberId()).isEqualTo(Long.toString(owner.id()));
         assertThat(first.items()).extracting(ListedBid::bidId)
                 .containsExactly(Long.toString(newer), Long.toString(tiedSecond));
         assertThat(first.items()).extracting(ListedBid::acceptedAt)
                 .containsExactly(time.plusNanos(1_000).toInstant().toString(), time.toInstant().toString());
         assertThat(first.nextCursor()).isNotBlank();
         var next = readBidPage(myBids(owner.session(), "/me/bids?limit=2&cursor=" + first.nextCursor()).exchange());
+        assertThat(next.memberId()).isEqualTo(Long.toString(owner.id()));
         assertThat(next.items()).extracting(ListedBid::bidId)
                 .containsExactly(Long.toString(tiedFirst), Long.toString(older));
         assertThat(next.nextCursor()).isNull();
 
         var foreign = readBidPage(myBids(other.session(), "/me/bids?limit=1").exchange());
+        assertThat(foreign.memberId()).isEqualTo(Long.toString(other.id()));
         assertThat(foreign.items()).extracting(ListedBid::bidId).containsExactly(Long.toString(otherFirst));
         assertThat(foreign.nextCursor()).isNotBlank();
         var afterForeign = readBidPage(myBids(owner.session(), "/me/bids?cursor=" + foreign.nextCursor()).exchange());
+        assertThat(afterForeign.memberId()).isEqualTo(Long.toString(owner.id()));
         assertThat(afterForeign.items()).extracting(ListedBid::bidId)
                 .containsExactly(Long.toString(tiedFirst), Long.toString(older));
     }
@@ -708,10 +714,10 @@ class MemberLoginIntegrationTest {
                 .expectBody(MyBidsPage.class).returnResult().getResponseBody());
     }
 
-    private void assertSingleListedBid(Csrf session, BidReceipt receipt) {
+    private void assertSingleListedBid(Csrf session, long memberId, BidReceipt receipt) {
         myBids(session, "/me/bids").exchange().expectStatus().isOk().expectBody().json("""
-                {"items":[%s],"nextCursor":null}
-                """.formatted(bidDetailJson(receipt)), JsonCompareMode.STRICT);
+                {"memberId":"%d","items":[%s],"nextCursor":null}
+                """.formatted(memberId, bidDetailJson(receipt)), JsonCompareMode.STRICT);
     }
 
     /** 인증 우선순위와 두 ID의 검증, 미지원 쿼리 이름의 중복 제거를 실제 HTTP 경로에서 확인한다. */
@@ -935,7 +941,7 @@ class MemberLoginIntegrationTest {
     private record BidReceipt(String auctionId, String bidId, UUID requestId, long amount, String acceptedAt) {
     }
 
-    private record MyBidsPage(java.util.List<ListedBid> items, String nextCursor) {
+    private record MyBidsPage(String memberId, java.util.List<ListedBid> items, String nextCursor) {
     }
 
     private record ListedBid(String bidId, String auctionId, long amount, String acceptedAt) {

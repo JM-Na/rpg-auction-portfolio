@@ -15,7 +15,7 @@
 
 ## 성공 응답
 
-`200 OK`, `Content-Type: application/json`, `Cache-Control: no-store`를 반환한다. 최상위 객체는 `items` 배열과 `nextCursor`를 담는다. 다음 페이지가 없으면 `nextCursor`는 `null`이며, 결과가 없으면 `{"items":[],"nextCursor":null}`을 반환한다.
+`200 OK`, `Content-Type: application/json`, `Cache-Control: no-store`를 반환한다. 최상위에는 `memberId`, `items`, `nextCursor`가 항상 포함된다. `memberId`는 조회에 사용한 세션 Principal의 양의 BIGINT 내부 회원 ID를 담은 십진 문자열이다. 결과가 없으면 `items`는 빈 배열이고, 다음 페이지가 없으면 `nextCursor`는 `null`이다.
 
 | 항목 필드 | 형식 | 의미 |
 | --- | --- | --- |
@@ -26,6 +26,7 @@
 
 ```json
 {
+  "memberId": "42",
   "items": [
     {"bidId":"104","auctionId":"72","amount":500,"acceptedAt":"2026-11-21T05:00:00.123456Z"}
   ],
@@ -33,7 +34,7 @@
 }
 ```
 
-각 항목의 네 값은 `GET /auctions/{auctionId}/bids/{bidId}` 응답과 일치한다. 조회 URL은 두 ID로 구성한다. 승인된 입찰 행만 반환하므로 같은 POST의 멱등 재요청은 항목을 추가하지 않는다. 이미 최고가에서 밀렸거나 경매가 정산된 입찰도 포함한다. 입찰자·판매자 회원 ID, `requestId`, 현재 경매 상태·최고 입찰 여부와 거절 요청 이력은 응답에 포함하지 않는다.
+개별 `items` 항목은 표의 네 필드로 구성되며 각 값은 `GET /auctions/{auctionId}/bids/{bidId}` 응답과 일치한다. 조회 URL은 경매 ID와 입찰 ID로 구성한다. 승인된 입찰 행을 반환하며, 같은 POST의 멱등 재요청은 기존 승인 기록을 재사용한다. 이미 최고가에서 밀렸거나 경매가 정산된 입찰도 포함한다.
 
 ## 정렬과 커서
 
@@ -69,7 +70,7 @@ PostgreSQL 17에서 회원 200명과 입찰 50,000건을 준비하고 `ANALYZE b
 
 ## 구현 검증
 
-- 실제 로그인 세션과 PostgreSQL로 본인 필터, 타인 커서·회원 ID 헤더의 영향, 익명·만료 세션의 인증 우선순위를 검증한다.
+- 실제 로그인 세션과 PostgreSQL로 본인 필터와 `memberId` 응답, 타인 커서·회원 ID 헤더의 영향, 익명·만료 세션의 인증 우선순위를 검증한다.
 - 승인 시각이 같은 입찰과 마이크로초만 다른 입찰을 준비한다. 페이지 경계에서 숫자 ID와 시각의 순서를 확인하고, 동일 데이터의 연속 페이지에서 중복·누락이 없는지 검사한다.
 - 빈 목록, 기본·최대 페이지 크기, 잘못된 커서, 다른 API의 커서를 검증한다. 마지막 페이지에는 다음 커서가 없는지 확인한다.
 - 최초 입찰과 멱등 재요청이 한 항목으로 조회되고, 기존 상세의 네 응답 필드와 일치하는지 확인한다. 새 최고 입찰과 정산 후에도 승인 기록을 읽을 수 있는지 검증한다.

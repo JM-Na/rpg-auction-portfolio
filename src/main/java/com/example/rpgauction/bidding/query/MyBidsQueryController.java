@@ -92,7 +92,7 @@ class MyBidsQueryController {
         return Flux.defer(() -> store.findOwned(memberId, after, pageSize + 1)).collectList()
                 .timeout(QUERY_TIMEOUT)
                 .<ResponseEntity<?>>map(rows -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                        .body(page(rows, pageSize)))
+                        .body(page(memberId, rows, pageSize)))
                 .onErrorResume(TimeoutException.class, error -> Mono.just(problem(HttpStatus.SERVICE_UNAVAILABLE,
                         "BID_LIST_PROCESSING_TIMEOUT", "입찰 내역 조회 시간이 초과되었습니다.", List.of())))
                 .onErrorResume(error -> {
@@ -103,12 +103,12 @@ class MyBidsQueryController {
     }
 
     /** 다음 커서는 응답에 담긴 마지막 입찰의 시각과 숫자 ID를 사용한다. */
-    private static Page page(List<Bid> rows, int size) {
+    private static Page page(long memberId, List<Bid> rows, int size) {
         var visible = rows.subList(0, Math.min(rows.size(), size));
         String next = rows.size() > size
                 ? encodeCursor(new Position(visible.getLast().acceptedAt(), visible.getLast().id())) : null;
-        return new Page(visible.stream().map(bid -> new Item(Long.toString(bid.id()), Long.toString(bid.auctionId()),
-                bid.amount(), bid.acceptedAt())).toList(), next);
+        return new Page(Long.toString(memberId), visible.stream().map(bid -> new Item(Long.toString(bid.id()),
+                Long.toString(bid.auctionId()), bid.amount(), bid.acceptedAt())).toList(), next);
     }
 
     private static String encodeCursor(Position position) {
@@ -158,6 +158,6 @@ class MyBidsQueryController {
     private record Item(String bidId, String auctionId, long amount, Instant acceptedAt) {
     }
 
-    private record Page(List<Item> items, String nextCursor) {
+    private record Page(String memberId, List<Item> items, String nextCursor) {
     }
 }

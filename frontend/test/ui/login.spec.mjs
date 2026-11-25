@@ -94,6 +94,7 @@ test('누락되거나 허용하지 않는 복귀 주소에서 로그인하면 �
   for (const url of ['/login', ...[
     '//example.invalid/market/1', 'https://example.invalid/market/1', '/market/../login',
     '/market/0', '/market/9223372036854775808', '/market/1%2F2', '/account',
+    'https://example.invalid/account/bids', '/account/bids?cursor=private', '/account/bids#history',
   ].map(loginPath)]) {
     await context.clearCookies();
     await page.goto(url);

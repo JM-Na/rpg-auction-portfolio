@@ -4,7 +4,7 @@ export type Csrf = { headerName: string; token: string; memberId?: string };
 type Credentials = { loginId: string; password: string };
 type Problem = { code?: string; errors?: unknown };
 
-function isMemberId(value: unknown): value is string {
+export function isMemberId(value: unknown): value is string {
   return typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
 }
 

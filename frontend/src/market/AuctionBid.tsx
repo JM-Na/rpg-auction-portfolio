@@ -3,6 +3,7 @@ import { AuthRequestError } from '../auth/authApi';
 import { goldFormat } from './auctionPresentation';
 import type { AuctionDetail } from './auctionQuery';
 import { fetchBidCsrf, fetchBidWallet, postBid } from './bidApi';
+import { myBidsPath } from './marketRoutes';
 import { clearPendingBid, hasPendingBid, maximumBid, readPendingBid, savePendingBid, type PendingBid } from './pendingBid';
 
 const rejections = {
@@ -284,7 +285,12 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
           <button type="button" onClick={() => setRecoveryAttempt(attempt => attempt + 1)}>입찰 정보 다시 확인</button>
         </>
       )}
-      {accepted !== null && signedIn && <p role="status">입찰 접수 완료 · {money(accepted)}</p>}
+      {accepted !== null && signedIn && (
+        <div>
+          <p role="status">입찰 접수 완료 · {money(accepted)}</p>
+          <a className="market-back" href={myBidsPath}>내 입찰 내역</a>
+        </div>
+      )}
       {(!open || !signedIn) && notice && <p role="alert">{notice}</p>}
       {open && signedIn && wallet && (
         <dialog className="market-bid-dialog" ref={showDialog} aria-labelledby="bid-title" onCancel={event => {

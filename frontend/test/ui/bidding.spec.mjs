@@ -100,6 +100,26 @@ test('가격 검증과 중복 제출 방지 후 입찰 성공, 최고가와 지�
   expect(state.posts).toHaveLength(1);
 });
 
+test('입찰 성공 안내의 링크로 내역을 열고 접수한 입찰을 확인한다', async ({ page }) => {
+  const state = await setup(page);
+  await page.route('**/me/bids', route => route.fulfill({ json: {
+    memberId: state.memberId,
+    items: state.posts.map(({ payload }) => ({
+      auctionId, bidId: '21', amount: payload.amount, acceptedAt: '2026-11-25T03:00:00Z',
+    })),
+    nextCursor: null,
+  } }));
+  await page.goto(path);
+  await expect(page.getByRole('link', { name: '내 입찰 내역' })).toHaveCount(0);
+  await enterBid(page);
+  await button(page, '입찰 제출').click();
+  await expect(page.getByRole('status').getByText('입찰 접수 완료 · 350 Gold')).toBeVisible();
+  await page.getByRole('link', { name: '내 입찰 내역' }).click();
+  await expect(page).toHaveURL('/account/bids');
+  await expect(page.getByRole('listitem')).toHaveText(/경매 #42.*350 Gold/);
+  expect(state.posts).toHaveLength(1);
+});
+
 test('응답 유실 후 새로고침과 세션 만료를 거쳐 같은 계정에서만 기존 요청을 복구한다', async ({ page }) => {
   const state = await setup(page);
   state.respond = route => route.abort('failed');
