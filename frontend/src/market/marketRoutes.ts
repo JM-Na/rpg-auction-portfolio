@@ -1,4 +1,5 @@
 export const myBidsPath = '/account/bids';
+export const inventoryPath = '/account/inventory';
 export const signupPath = '/signup';
 
 export function detailRouteId(pathname: string) {
@@ -33,7 +34,7 @@ function detailReturnPath(path: string) {
 }
 
 function returnPath(path: string) {
-  return path === myBidsPath ? myBidsPath : detailReturnPath(path);
+  return path === myBidsPath || path === inventoryPath ? path : detailReturnPath(path);
 }
 
 function authHref(path: string, destination: string) {

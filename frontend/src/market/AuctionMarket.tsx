@@ -4,6 +4,7 @@ import {
   AuctionQueryError, defaultFilters, fetchAuctionPage, filterParams, phases, readFilters,
   type Auction, type Filters, type Phase,
 } from './auctionQuery';
+import { inventoryPath } from './marketRoutes';
 import './market.css';
 
 type MarketView = { status: 'loading' | 'error' } | {
@@ -140,6 +141,7 @@ export function AuctionMarket() {
         </div>
       </header>
       <div className="market-content">
+        <a className="market-back" href={inventoryPath}>내 인벤토리</a>
         <div className="market-filters">
           <form className="market-search" role="search" aria-label="이름 검색" onSubmit={event => {
             event.preventDefault();

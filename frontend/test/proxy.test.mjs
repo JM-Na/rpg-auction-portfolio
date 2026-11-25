@@ -87,7 +87,8 @@ function localFetch(path, options) {
 }
 
 test('지정된 화면 경로에서 React 진입점을 제공한다', async () => {
-  for (const path of ['/', '/market?q=sword&phase=WAITING', '/market/42', '/account', '/account/bids', '/login', '/signup']) {
+  for (const path of ['/', '/market?q=sword&phase=WAITING', '/market/42', '/account', '/account/bids',
+    '/account/inventory', '/login', '/signup']) {
     const response = await localFetch(path, { headers: browserHeaders });
     assert.equal(response.status, 200, path);
     assert.match(response.headers.get('content-type'), /^text\/html/);
@@ -104,7 +105,7 @@ test('화면과 API 이름이 비슷한 다른 경로는 404를 유지한다', a
 });
 
 test('API 접두사와 검색 쿼리를 원래 경로로 백엔드에 전달한다', async () => {
-  for (const path of ['/auctions?q=%EA%B2%80%20%25&phase=BIDDING', '/auth/csrf', '/me/bids', '/members']) {
+  for (const path of ['/auctions?q=%EA%B2%80%20%25&phase=BIDDING', '/auth/csrf', '/me/bids', '/me/items?cursor=abc', '/members']) {
     const response = await localFetch(path);
     assert.equal(response.status, 200, path);
     assert.deepEqual(await response.json(), { path });

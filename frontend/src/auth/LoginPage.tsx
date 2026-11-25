@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { loginDestination, myBidsPath, signupHref } from '../market/marketRoutes';
+import { inventoryPath, loginDestination, myBidsPath, signupHref } from '../market/marketRoutes';
 import { AuthRequestError, fetchCsrf, postLogin } from './authApi';
 import { SignupSessionLogout } from './SignupSessionLogout';
 import '../market/market.css';
@@ -123,7 +123,8 @@ export function LoginPage() {
 
   const disabled = busy || retryAt !== null;
   const destinationLabel = destination === '/market' ? '경매 목록으로'
-    : destination === myBidsPath ? '내 입찰 내역으로' : '경매 상세로';
+    : destination === myBidsPath ? '내 입찰 내역으로'
+    : destination === inventoryPath ? '내 인벤토리로' : '경매 상세로';
 
   return (
     <main className="market">

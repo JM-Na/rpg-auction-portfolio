@@ -15,7 +15,7 @@
 
 ## 성공 응답
 
-`200 OK`, `Content-Type: application/json`, `Cache-Control: no-store`를 반환한다. 최상위 객체에는 `items` 배열과 `nextCursor`가 있다. 다음 페이지가 없으면 `nextCursor`는 `null`이다. 빈 결과는 `{"items":[],"nextCursor":null}`이다.
+`200 OK`, `Content-Type: application/json`, `Cache-Control: no-store`를 반환한다. 최상위 `memberId`는 조회에 사용한 세션 Principal의 양의 BIGINT ID를 문자열로 표현한 값이다. 각 페이지는 `items` 배열과 `nextCursor`를 함께 반환한다. 다음 페이지가 없으면 `nextCursor`는 `null`이다. 빈 결과에도 회원 ID가 포함된다. 예를 들어 회원 42의 빈 결과는 `{"memberId":"42","items":[],"nextCursor":null}`이다. 클라이언트는 회원 ID가 같은 페이지를 이어 붙이고, 회원이 바뀌면 커서 없이 다시 조회한다. [이슈 #63](https://github.com/JM-Na/rpg-auction/issues/63)
 
 | 항목 필드 | 형식 | 의미 |
 | --- | --- | --- |
@@ -27,6 +27,7 @@
 
 ```json
 {
+  "memberId": "42",
   "items": [
     {"itemId":"2","itemCode":"IRON_SWORD","itemName":"철검","status":"AVAILABLE","holdingAuctionId":null},
     {"itemId":"10","itemCode":"OAK_STAFF","itemName":"참나무 지팡이","status":"AUCTION_HELD","holdingAuctionId":"43"}
@@ -71,6 +72,6 @@ Spring Security에서 `GET /me/items`를 인증 경로로 추가한다. 기존 �
 
 ## 구현 검증
 
-- 실제 로그인 세션과 PostgreSQL에서 다른 회원의 아이템이 어느 페이지에도 나타나지 않고, 회원 ID 헤더나 다른 회원이 받은 커서로 조회 범위를 바꿀 수 없는지 확인한다.
+- 실제 로그인 세션과 PostgreSQL에서 성공 응답의 문자열 `memberId`와 아이템 조회 범위가 같은 Principal을 따르는지 확인한다. 회원 ID 헤더와 다른 회원의 커서를 보낸 경우도 포함한다.
 - 숫자 ID 순서, 페이지 크기 경계, 빈 결과, 다른 API 커서와 잘못된 커서, 만료 세션의 `401` 우선순위 및 캐시 정책을 검증한다.
 - 등록 유예·입찰 진행·정산 대기의 보관 상태, 취소·유찰의 해제, 낙찰 정산의 소유권 이전을 확인한다. 기존 공개 경매 조회와 경매 쓰기의 인증·CSRF 동작도 회귀 검증한다.

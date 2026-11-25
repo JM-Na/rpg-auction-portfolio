@@ -232,11 +232,13 @@ class MemberLoginIntegrationTest {
         var page = client().get().uri("/me/items?limit=01").cookie("SESSION", first.session().cookie())
                 .header("X-Member-Id", Long.toString(second.id())).exchange().expectStatus().isOk()
                 .expectBody(InventoryPage.class).returnResult().getResponseBody();
+        assertThat(page.memberId()).isEqualTo(Long.toString(first.id()));
         assertThat(page.items()).containsExactly(starter);
         assertThat(page.nextCursor()).isEqualTo(cursor("1|me-items|" + starter.itemId()));
 
         var next = inventory(first.session(), "/me/items?limit=01&cursor=" + page.nextCursor()).expectStatus().isOk()
                 .expectBody(InventoryPage.class).returnResult().getResponseBody();
+        assertThat(next.memberId()).isEqualTo(page.memberId());
         assertThat(next.items()).containsExactly(new InventoryItem("9000", "TEST_INVENTORY", "Iron Sword",
                 "AVAILABLE", null));
         assertThat(next.nextCursor()).isEqualTo(cursor("1|me-items|9000"));
@@ -244,6 +246,7 @@ class MemberLoginIntegrationTest {
                 .jsonPath("$.items.length()").isEqualTo(1).jsonPath("$.items[0].itemId").isEqualTo("10000")
                 .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
         inventory(second.session(), "/me/items?cursor=" + next.nextCursor()).expectStatus().isOk().expectBody()
+                .jsonPath("$.memberId").isEqualTo(Long.toString(second.id()))
                 .jsonPath("$.items.length()").isEqualTo(1).jsonPath("$.items[0].itemId").isEqualTo("9500");
     }
 
@@ -251,7 +254,8 @@ class MemberLoginIntegrationTest {
     void inventoryValidatesPageInputsOnlyAfterAuthentication() {
         problem(client().get().uri("/me/items?limit=broken").header("X-Member-Id", "1").exchange(),
                 401, "AUTH_REQUIRED");
-        var session = signedInMember("inventoryvalidate").session();
+        var member = signedInMember("inventoryvalidate");
+        var session = member.session();
         inventoryError(session, "/me/items?limit=", "limit", "INVALID_INTEGER");
         inventoryError(session, "/me/items?limit=101", "limit", "OUT_OF_RANGE");
         inventoryError(session, "/me/items?limit=1&limit=2", "limit", "DUPLICATE_PARAMETER");
@@ -263,7 +267,10 @@ class MemberLoginIntegrationTest {
                 "cursor", "INVALID_CURSOR");
         inventoryError(session, "/me/items?cursor=" + cursor("1|me-items|01"), "cursor", "INVALID_CURSOR");
         inventory(session, "/me/items?limit=100&cursor=" + cursor("1|me-items|9223372036854775807"))
-                .expectStatus().isOk().expectBody().json("{\"items\":[],\"nextCursor\":null}");
+                .expectStatus().isOk().expectBody()
+                .jsonPath("$.memberId").isEqualTo(Long.toString(member.id()))
+                .jsonPath("$.items").isEmpty()
+                .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
         var clock = sessions.getClock();
         try {
             sessions.setClock(java.time.Clock.fixed(Instant.now().plus(Duration.ofMinutes(31)), ZoneOffset.UTC));
@@ -304,7 +311,9 @@ class MemberLoginIntegrationTest {
         assertHolding(seller.session(), item, sold);
         assertThat(settlement.settle(auctionId(sold)).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
         inventory(seller.session(), "/me/items").expectStatus().isOk()
-                .expectBody().json("{\"items\":[],\"nextCursor\":null}");
+                .expectBody().jsonPath("$.memberId").isEqualTo(Long.toString(seller.id()))
+                .jsonPath("$.items").isEmpty()
+                .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
         assertAvailable(buyer.session(), item);
         assertThat(inventoryPage(buyer.session()).items()).extracting(InventoryItem::itemId)
                 .containsExactlyInAnyOrder(sellerStarter.itemId(), buyerStarter.itemId());
@@ -861,7 +870,7 @@ class MemberLoginIntegrationTest {
     private record SignedInMember(long id, Csrf session) {
     }
 
-    private record InventoryPage(java.util.List<InventoryItem> items, String nextCursor) {
+    private record InventoryPage(String memberId, java.util.List<InventoryItem> items, String nextCursor) {
     }
 
     private record InventoryItem(String itemId, String itemCode, String itemName, String status, String holdingAuctionId) {

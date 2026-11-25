@@ -85,7 +85,7 @@ class InventoryQueryController {
         // 쿼리 준비부터 마지막 행 수신까지 같은 시한과 오류 응답 계약을 적용한다.
         return Flux.defer(() -> store.findOwned(memberId, after, pageSize + 1)).collectList()
                 .<ResponseEntity<?>>map(rows -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                        .body(page(rows, pageSize)))
+                        .body(page(memberId, rows, pageSize)))
                 .timeout(QUERY_TIMEOUT)
                 .onErrorResume(TimeoutException.class, error -> Mono.just(problem(HttpStatus.SERVICE_UNAVAILABLE,
                         "INVENTORY_QUERY_PROCESSING_TIMEOUT", "인벤토리 조회 시간이 초과되었습니다.", List.of())))
@@ -97,10 +97,10 @@ class InventoryQueryController {
     }
 
     /** 초과 조회한 행은 반환하지 않고, 실제 마지막 응답 행의 숫자 ID를 다음 조회 위치로 사용한다. */
-    private static Page page(List<InventoryQueryStore.Item> rows, int size) {
+    private static Page page(long memberId, List<InventoryQueryStore.Item> rows, int size) {
         var visible = rows.subList(0, Math.min(rows.size(), size));
         String next = rows.size() > size ? encodeCursor(visible.getLast().id()) : null;
-        return new Page(visible.stream().map(InventoryQueryController::item).toList(), next);
+        return new Page(Long.toString(memberId), visible.stream().map(InventoryQueryController::item).toList(), next);
     }
 
     private static Item item(InventoryQueryStore.Item row) {
@@ -150,6 +150,6 @@ class InventoryQueryController {
     private record Item(String itemId, String itemCode, String itemName, String status, String holdingAuctionId) {
     }
 
-    private record Page(List<Item> items, String nextCursor) {
+    private record Page(String memberId, List<Item> items, String nextCursor) {
     }
 }

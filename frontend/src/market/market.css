@@ -145,6 +145,10 @@ body:has(.market) {
   border-top: 1px solid var(--line);
 }
 
+.market-row.inventory-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .market-item h2 {
   margin: 0 0 0.25rem;
   font-size: 1.05rem;
@@ -265,13 +269,15 @@ body:has(.market) {
   font-weight: 650;
 }
 
-.market-phase[data-phase="BIDDING"] {
+.market-phase[data-phase="BIDDING"],
+.market-phase[data-status="AVAILABLE"] {
   background: #e0eee3;
   color: #264a34;
 }
 
 .market-phase[data-phase="WAITING"],
-.market-phase[data-phase="PENDING_SETTLEMENT"] {
+.market-phase[data-phase="PENDING_SETTLEMENT"],
+.market-phase[data-status="AUCTION_HELD"] {
   background: #f3ead4;
   color: #6c4a17;
 }
