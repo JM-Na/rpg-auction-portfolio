@@ -36,3 +36,16 @@ RPG_AUCTION_API_TARGET=http://127.0.0.1:18081
 - `docs/auction-query-api.md`
 
 루트의 `Build and test`는 기존 백엔드 검사를 담당한다. [프론트 개발 설계](../docs/monorepo-development-design.md) · [경매 목록 API](../docs/auction-query-api.md)
+
+## 실제 API 입찰 스모크 테스트
+
+Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chromium을 준비한다. Docker는 Unix 소켓 또는 Windows 로컬 명명된 파이프로 연결한다. 먼저 현재 소스의 Spring Boot JAR를 빌드하고, 이후 `test:smoke`로 같은 흐름을 다시 실행할 수 있다. 백엔드 소스를 변경하면 JAR를 다시 빌드한다.
+
+| 작업 | Windows PowerShell | Linux / macOS |
+| --- | --- | --- |
+| 현재 백엔드 실행 JAR 빌드 | `.\gradlew.bat --no-daemon bootJar` | `bash ./gradlew --no-daemon bootJar` |
+| 실제 API 입찰 스모크 | `npm.cmd --prefix frontend run test:smoke` | `npm --prefix frontend run test:smoke` |
+
+실행마다 PostgreSQL 17 컨테이너와 Spring·Vite의 임시 루프백 포트를 사용한다. 판매자와 입찰자는 실제 API로 가입하고, 경매 한 건의 시작 시각만 임시 DB에서 앞당긴다. Chromium에서 경매를 열고 로그인한 뒤 원래 상세 화면으로 복귀해 500 Gold를 입찰한다. 지갑의 가용·예약 Gold가 `1,000 / 0`에서 `500 / 500`으로 바뀌고 내 입찰 내역에 같은 경매·금액·승인 시각이 표시되는지 확인한다.
+
+성공하거나 오류가 나면 스모크가 시작한 브라우저, 개발 서버, Spring과 임시 컨테이너를 정리한다. 실행 ID와 실패한 단계를 콘솔에서 확인할 수 있다. 이 명령은 기존 `check`와 별도로 실행한다. [이슈 #72](https://github.com/JM-Na/rpg-auction/issues/72)

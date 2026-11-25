@@ -13,6 +13,7 @@
     "test": "npm run test:proxy && npm run test:ui",
     "test:proxy": "node --test --test-timeout=15000 test/proxy.test.mjs",
     "test:ui": "playwright test",
+    "test:smoke": "node test/smoke/bid.mjs",
     "build": "vite build",
     "check": "npm run lint && npm run typecheck && npm test && npm run build"
   },
