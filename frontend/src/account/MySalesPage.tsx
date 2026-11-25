@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { subscribeToSessionChanges } from '../auth/sessionChanges';
 import { goldFormat, timeFormat } from '../market/auctionPresentation';
 import { phases, type AuctionDetail } from '../market/auctionQuery';
 import { inventoryPath, loginHref, mySalesPath, readMySalesPhase } from '../market/marketRoutes';
 import { fetchMySales } from './mySalesQuery';
+import { SaleCancellationDialog, type CancellationNotice, type CancellationTarget } from './SaleCancellationDialog';
 import { useAccountPage } from './useAccountPage';
 import '../market/market.css';
 
@@ -15,11 +17,16 @@ function saleTiming(auction: AuctionDetail) {
   return { label: '마감', date: auction.endsAt };
 }
 
-function SaleResults({ items }: { items: AuctionDetail[] }) {
+function SaleResults({ items, unconfirmed, onCancel }: {
+  items: AuctionDetail[];
+  unconfirmed: CancellationTarget[];
+  onCancel: (auction: AuctionDetail) => void;
+}) {
   return (
     <ul className="market-results" aria-label="판매 경매">
       {items.map(auction => {
         const { label, date } = saleTiming(auction);
+        const canCancel = auction.phase === 'WAITING' && !unconfirmed.some(target => target.auctionId === auction.auctionId);
         const priceLabel = auction.phase === 'SOLD' ? '낙찰가'
           : auction.highestBidGold === null ? '시작가' : '최고가';
         return (
@@ -35,6 +42,7 @@ function SaleResults({ items }: { items: AuctionDetail[] }) {
             <div className="market-price">
               <span>{priceLabel}</span>
               <strong>{goldFormat.format(auction.highestBidGold ?? auction.startingBidGold)} <small>Gold</small></strong>
+              {canCancel && <button type="button" onClick={() => onCancel(auction)}>판매 취소</button>}
             </div>
           </li>
         );
@@ -45,10 +53,15 @@ function SaleResults({ items }: { items: AuctionDetail[] }) {
 
 export function MySalesPage() {
   const [phase] = useState(() => readMySalesPhase(window.location.search));
+  const [target, setTarget] = useState<CancellationTarget | null>(null);
+  const [cancellationNotice, setCancellationNotice] = useState<CancellationNotice | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState<CancellationTarget[]>([]);
+  const cancellationDelays = useRef(new Map<string, number>());
   const readPage = useCallback((cursor: string | null, signal: AbortSignal, memberId?: string) =>
     fetchMySales(phase, cursor, signal, memberId), [phase]);
   const { view, load, reload, expireSession, retryBlocked } = useAccountPage(readPage);
   const login = loginHref(mySalesPath, phase === undefined ? '' : `?${new URLSearchParams({ phase })}`);
+  const visibleUnconfirmed = view.status === 'ready' ? unconfirmed.filter(sale => sale.memberId === view.memberId) : [];
 
   useEffect(() => {
     function revalidateOnFocus() {
@@ -56,15 +69,41 @@ export function MySalesPage() {
     }
 
     const unsubscribe = subscribeToSessionChanges(change => {
+      setTarget(null);
+      setCancellationNotice(null);
+      setUnconfirmed([]);
+      cancellationDelays.current.clear();
       if (change === 'logout') expireSession();
       else reload();
     });
+    function hideCachedDialog(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      flushSync(() => {
+        setTarget(null);
+        setCancellationNotice(null);
+      });
+    }
     window.addEventListener('focus', revalidateOnFocus);
+    window.addEventListener('pagehide', hideCachedDialog);
     return () => {
       unsubscribe();
       window.removeEventListener('focus', revalidateOnFocus);
+      window.removeEventListener('pagehide', hideCachedDialog);
     };
   }, [expireSession, reload]);
+
+  function sessionChanged(expired: boolean) {
+    setTarget(null);
+    setUnconfirmed([]);
+    cancellationDelays.current.clear();
+    if (expired) {
+      setCancellationNotice(null);
+      expireSession();
+    } else {
+      setCancellationNotice({ role: 'alert', message: '로그인한 계정이 바뀌었습니다. 현재 계정의 판매 경매를 확인해 주세요.' });
+      reload();
+    }
+  }
 
   return (
     <main className="market">
@@ -89,6 +128,18 @@ export function MySalesPage() {
           </div>
           <button type="submit">적용</button>
         </form>
+        {cancellationNotice && <p className="market-message" role={cancellationNotice.role}>
+          {cancellationNotice.message}
+        </p>}
+        {visibleUnconfirmed.map(sale => (
+          <div className="market-message" key={sale.auctionId}>
+            <p role="status">{sale.itemName}의 취소 결과를 확인하지 못했습니다.</p>
+            <button type="button" aria-label={`${sale.itemName} 취소 결과 다시 확인`} onClick={() => {
+              setCancellationNotice(null);
+              setTarget(sale);
+            }}>취소 결과 다시 확인</button>
+          </div>
+        ))}
         {view.status === 'loading' && <p className="market-message" role="status">판매 경매를 불러오는 중입니다.</p>}
         {view.status === 'login-required' && (
           <div className="market-message">
@@ -102,7 +153,12 @@ export function MySalesPage() {
             <button type="button" disabled={retryBlocked} onClick={() => void load()}>다시 시도</button>
           </div>
         )}
-        {view.status === 'ready' && (view.items.length > 0 ? <SaleResults items={view.items} /> : (
+        {view.status === 'ready' && (view.items.length > 0 ? (
+          <SaleResults items={view.items} unconfirmed={visibleUnconfirmed} onCancel={({ auctionId, itemName }) => {
+            setCancellationNotice(null);
+            setTarget({ auctionId, itemName, memberId: view.memberId });
+          }} />
+        ) : (
           <p className="market-message" role="status">
             {phase === undefined ? '아직 등록한 경매가 없습니다.' : '이 단계의 판매 경매가 없습니다.'}
           </p>
@@ -124,6 +180,27 @@ export function MySalesPage() {
               </>
             )}
           </div>
+        )}
+        {target && (view.status === 'loading' || (view.status === 'ready' && view.memberId === target.memberId)) && (
+          <SaleCancellationDialog key={target.auctionId} target={target}
+            recovering={unconfirmed.includes(target)}
+            retryUntil={cancellationDelays.current.get(target.auctionId) ?? 0}
+            onRetryDelay={deadline => cancellationDelays.current.set(target.auctionId, deadline)}
+            onFinish={notice => {
+              cancellationDelays.current.delete(target.auctionId);
+              setUnconfirmed(previous => previous.filter(sale => sale.auctionId !== target.auctionId));
+              setTarget(null);
+              setCancellationNotice(notice);
+              reload();
+            }}
+            onDismiss={refresh => {
+              setTarget(null);
+              if (refresh) {
+                if (!unconfirmed.includes(target)) setUnconfirmed(previous => [...previous, target]);
+                reload({ respectRetryAfter: true });
+              }
+            }}
+            onSessionChange={sessionChanged} />
         )}
       </div>
     </main>
