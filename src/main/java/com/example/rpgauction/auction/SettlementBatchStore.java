@@ -1,20 +1,47 @@
 package com.example.rpgauction.auction;
 
-import java.time.OffsetDateTime;
+import static com.example.rpgauction.db.PostgresTimeouts.cleanupTimeoutMillis;
 
-import lombok.AccessLevel;
-import lombok.RequiredArgsConstructor;
+import java.time.OffsetDateTime;
+import java.util.concurrent.TimeoutException;
+
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.ReactiveTransactionManager;
+import org.springframework.transaction.reactive.TransactionalOperator;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 /** 경매를 잠그지 않고 마감 후보와 미정산 지연을 읽는다. */
 @Repository
-@RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 class SettlementBatchStore {
 
     private final DatabaseClient db;
+    private final TransactionalOperator readTransaction;
+
+    /** 후보 페이지와 지연 통계는 각각 쓰기 정산과 분리된 읽기 트랜잭션을 사용한다. */
+    SettlementBatchStore(DatabaseClient db, ReactiveTransactionManager transactionManager) {
+        this.db = db;
+        var definition = new DefaultTransactionDefinition();
+        definition.setReadOnly(true);
+        this.readTransaction = TransactionalOperator.create(transactionManager, definition);
+    }
+
+    /** 연결을 얻고 남은 시간으로 DB 정리 시한을 설정한다. 설정은 현재 읽기 트랜잭션에만 적용한다. */
+    <T> Mono<T> readWithCleanupTimeout(long deadline, Mono<T> query) {
+        return Mono.defer(() -> {
+            long remainingNanos = deadline - System.nanoTime();
+            if (remainingNanos <= 0) {
+                return Mono.<T>error(new TimeoutException());
+            }
+            // 앱에서 읽기를 취소해도 SQL이 대기 중일 수 있으므로 DB에도 정리 시한을 둔다.
+            return db.sql("SELECT set_config('transaction_timeout', :timeout, true)")
+                    .bind("timeout", cleanupTimeoutMillis(remainingNanos) + "ms")
+                    .then()
+                    .then(query);
+        }).as(readTransaction::transactional);
+    }
 
     /** 전체 순회의 대상 범위를 정할 PostgreSQL 시각을 읽는다. */
     Mono<OffsetDateTime> databaseTime() {
@@ -38,11 +65,11 @@ class SettlementBatchStore {
                 .all();
     }
 
-    /** 현재 DB 시각에 가장 오래 밀린 열린 경매의 지연을 밀리초로 읽는다. */
+    /** 마감에 도달한 열린 경매의 최대 지연을 밀리초로 읽는다. 결과가 없을 때만 0이다. */
     Mono<Long> oldestOverdueMillis() {
         return db.sql("""
                         WITH observed AS MATERIALIZED (SELECT clock_timestamp() AS at)
-                        SELECT floor(EXTRACT(EPOCH FROM (observed.at - ends_at)) * 1000)::bigint
+                        SELECT GREATEST(1, floor(EXTRACT(EPOCH FROM (observed.at - ends_at)) * 1000)::bigint)
                         FROM observed JOIN auctions ON auctions.ends_at <= observed.at
                         WHERE status = 'OPEN'
                         ORDER BY ends_at LIMIT 1

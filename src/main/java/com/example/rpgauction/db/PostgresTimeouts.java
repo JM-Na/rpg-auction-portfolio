@@ -4,7 +4,7 @@ import java.time.Duration;
 
 import io.r2dbc.spi.R2dbcException;
 
-/** 경매 쓰기 요청의 응답 시한과 PostgreSQL 트랜잭션 제한을 함께 처리한다. */
+/** 애플리케이션 처리 시한과 PostgreSQL 트랜잭션 정리 제한을 함께 처리한다. */
 public final class PostgresTimeouts {
 
     private static final String TRANSACTION_TIMEOUT = "25P04";

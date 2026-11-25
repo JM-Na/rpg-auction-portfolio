@@ -1,9 +1,13 @@
 package com.example.rpgauction.auction;
 
+import static com.example.rpgauction.db.PostgresTimeouts.isProcessingTimeout;
+
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +33,8 @@ import com.example.rpgauction.auction.SettlementResult.Unsold;
 class AuctionSettlementBatch {
 
     private static final int PAGE_SIZE = 20;
+    private static final Duration CANDIDATE_QUERY_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration LAG_QUERY_TIMEOUT = Duration.ofSeconds(2);
 
     private final SettlementBatchStore store;
     private final AuctionSettlementService settlement;
@@ -43,7 +49,7 @@ class AuctionSettlementBatch {
             UUID batchId = UUID.randomUUID();
             long started = System.nanoTime();
             var counts = new BatchCounts();
-            return scan(batchId)
+            return scan(batchId, counts)
                     .flatMap(candidates -> {
                         counts.fetched = candidates.size();
                         return Flux.fromIterable(candidates)
@@ -56,33 +62,62 @@ class AuctionSettlementBatch {
                                     }
                                 }));
                     })
-                    .then(Mono.defer(() -> readLag(batchId)))
+                    .then(Mono.defer(() -> readLag(batchId, counts)))
                     .doOnNext(lag -> log.info("Auction settlement batch batchId={} fetched={} sold={} unsold={} "
-                                    + "skipped={} failed={} elapsedMs={} oldestOverdueMs={}",
+                                    + "skipped={} failed={} elapsedMs={} oldestOverdueMs={} candidateQuery={} lagQuery={}",
                             batchId, counts.fetched, counts.sold, counts.unsold, counts.skipped, counts.failed,
-                            elapsedMillis(started), lag))
+                            elapsedMillis(started), lag, counts.candidateQuery, counts.lagQuery))
                     .then();
         });
     }
 
-    /** 후보 조회가 실패하면 기존 순회 시각과 조회 위치를 다음 배치에서 재사용한다. */
-    private Mono<List<Candidate>> scan(UUID batchId) {
+    /** DB 시각과 페이지를 한 시한 안에 읽고, 실패하면 확보한 시각과 마지막 시도 위치를 유지한다. */
+    private Mono<List<Candidate>> scan(UUID batchId, BatchCounts counts) {
+        long started = System.nanoTime();
+        long deadline = started + CANDIDATE_QUERY_TIMEOUT.toNanos();
         Mono<OffsetDateTime> scanCutoff = cutoff == null ? store.databaseTime().doOnNext(time -> cutoff = time)
                 : Mono.just(cutoff);
-        return scanCutoff.flatMap(time -> store.findDue(time, cursor, PAGE_SIZE).collectList())
+        Mono<List<Candidate>> page = scanCutoff.flatMap(time -> store.findDue(time, cursor, PAGE_SIZE).collectList());
+        return store.readWithCleanupTimeout(deadline, page)
+                // 페이지가 끝난 뒤에만 후보를 넘긴다. 시간 초과의 빈 Mono는 정상 빈 페이지와 구분된다.
+                .timeout(CANDIDATE_QUERY_TIMEOUT)
+                .onErrorResume(error -> error instanceof TimeoutException || isProcessingTimeout(error, deadline), error -> {
+                    counts.candidateQuery = QueryStatus.TIMEOUT;
+                    log.warn("Auction settlement candidate query timed out batchId={} cutoff={} cursor={} "
+                                    + "timeoutMs={} elapsedMs={}", batchId, cutoff, cursor,
+                            CANDIDATE_QUERY_TIMEOUT.toMillis(), elapsedMillis(started));
+                    return Mono.empty();
+                })
                 .onErrorResume(error -> {
+                    counts.candidateQuery = QueryStatus.ERROR;
                     log.error("Auction settlement candidate query failed batchId={} cutoff={} cursor={}",
                             batchId, cutoff, cursor, error);
                     return Mono.empty();
                 });
     }
 
-    /** 지연 조회에 실패해도 이미 처리한 배치 결과를 운영 로그에 남긴다. */
-    private Mono<String> readLag(UUID batchId) {
-        return store.oldestOverdueMillis().map(Object::toString).onErrorResume(error -> {
-            log.error("Auction settlement batch lag query failed batchId={}", batchId, error);
+    /** 후보 조회가 시간 초과되면 통계를 건너뛴다. 통계 조회 실패 후에도 정산 집계를 남긴다. */
+    private Mono<String> readLag(UUID batchId, BatchCounts counts) {
+        if (counts.candidateQuery == QueryStatus.TIMEOUT) {
+            counts.lagQuery = QueryStatus.SKIPPED;
             return Mono.just("unavailable");
-        });
+        }
+
+        long started = System.nanoTime();
+        long deadline = started + LAG_QUERY_TIMEOUT.toNanos();
+        return store.readWithCleanupTimeout(deadline, Mono.defer(store::oldestOverdueMillis)).map(Object::toString)
+                .timeout(LAG_QUERY_TIMEOUT)
+                .onErrorResume(error -> error instanceof TimeoutException || isProcessingTimeout(error, deadline), error -> {
+                    counts.lagQuery = QueryStatus.TIMEOUT;
+                    log.warn("Auction settlement batch lag query timed out batchId={} timeoutMs={} elapsedMs={}",
+                            batchId, LAG_QUERY_TIMEOUT.toMillis(), elapsedMillis(started));
+                    return Mono.just("unavailable");
+                })
+                .onErrorResume(error -> {
+                    counts.lagQuery = QueryStatus.ERROR;
+                    log.error("Auction settlement batch lag query failed batchId={}", batchId, error);
+                    return Mono.just("unavailable");
+                });
     }
 
     /** 트랜잭션 결과를 기록하고, 실패한 후보도 지나가야 뒤 후보가 처리된다. */
@@ -129,5 +164,12 @@ class AuctionSettlementBatch {
         private int unsold;
         private int skipped;
         private int failed;
+        private QueryStatus candidateQuery = QueryStatus.OK;
+        private QueryStatus lagQuery = QueryStatus.OK;
+    }
+
+    /** 배치 조회 결과와 개별 경매 정산 건수를 별도로 집계한다. */
+    private enum QueryStatus {
+        OK, ERROR, TIMEOUT, SKIPPED
     }
 }
