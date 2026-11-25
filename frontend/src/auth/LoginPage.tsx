@@ -161,7 +161,7 @@ export function LoginPage() {
           {needsLogout && <SignupSessionLogout onDone={cleanupFailed => {
             csrf.current = null;
             setNeedsLogout(false);
-            showNotice(cleanupFailed ? '로그아웃했습니다. 저장된 입찰 기록을 지우지 못했습니다.'
+            showNotice(cleanupFailed ? '로그아웃했습니다. 저장된 경매 요청을 지우지 못했습니다.'
               : '로그아웃했습니다. 가입한 계정으로 로그인해 주세요.');
           }} />}
           {!authenticated && !needsLogout && <p><a className="market-back" href={signupHref(destination)}>회원가입</a></p>}

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { clearPendingRegistrations } from '../account/pendingRegistration';
 import { clearPendingBids } from '../market/pendingBid';
 import { logoutCurrentSession } from './authApi';
 
@@ -21,6 +22,7 @@ export function SignupSessionLogout({ onDone }: { onDone: (cleanupFailed: boolea
     let cleanupFailed = false;
     try {
       clearPendingBids();
+      clearPendingRegistrations();
     } catch {
       cleanupFailed = true;
     }

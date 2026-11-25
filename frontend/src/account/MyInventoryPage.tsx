@@ -1,41 +1,15 @@
-import { inventoryPath, loginHref, readAuctionId } from '../market/marketRoutes';
+import { inventoryPath, loginHref } from '../market/marketRoutes';
 import { fetchAccountPage } from './accountPageQuery';
+import { InventorySales, type InventoryItem } from './InventorySales';
 import { useAccountPage } from './useAccountPage';
 import '../market/market.css';
-
-type InventoryItem = { itemId: string; itemName: string } & (
-  { status: 'AVAILABLE'; holdingAuctionId: null }
-  | { status: 'AUCTION_HELD'; holdingAuctionId: string }
-);
 
 function fetchInventory(cursor: string | null, signal: AbortSignal) {
   return fetchAccountPage<InventoryItem>('/me/items', 'INVENTORY_QUERY_INVALID_REQUEST', cursor, signal);
 }
 
-function InventoryResults({ items }: { items: InventoryItem[] }) {
-  return (
-    <ul className="market-results" aria-label="보유 아이템">
-      {items.map(({ itemId, itemName, status, holdingAuctionId }) => {
-        const auctionId = status === 'AUCTION_HELD' && typeof holdingAuctionId === 'string'
-          ? readAuctionId(holdingAuctionId) : null;
-        return (
-          <li className="market-row inventory-row" key={itemId}>
-            <div className="market-item">
-              <h2>{itemName}</h2>
-              <span className="market-phase" data-status={status}>
-                {status === 'AUCTION_HELD' ? '경매 보관 중' : '판매 가능'}
-              </span>
-            </div>
-            {auctionId !== null && <a className="market-back" href={`/market/${auctionId}`}>경매 상세</a>}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
 export function MyInventoryPage() {
-  const { view, load, retryBlocked } = useAccountPage(fetchInventory);
+  const { view, load, retryBlocked, reload, expireSession } = useAccountPage(fetchInventory);
 
   return (
     <main className="market">
@@ -60,9 +34,8 @@ export function MyInventoryPage() {
             <button type="button" disabled={retryBlocked} onClick={() => void load()}>다시 시도</button>
           </div>
         )}
-        {view.status === 'ready' && (view.items.length > 0 ? <InventoryResults items={view.items} /> : (
-          <p className="market-message" role="status">보유한 아이템이 없습니다.</p>
-        ))}
+        {view.status === 'ready' && <InventorySales key={view.memberId} memberId={view.memberId} items={view.items}
+          onRefresh={reload} onSessionExpired={expireSession} />}
         {view.status === 'ready' && view.nextCursor !== null && (
           <div className="market-pagination">
             {view.more === 'invalid-cursor' ? (

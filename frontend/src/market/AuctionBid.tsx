@@ -293,7 +293,7 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
       )}
       {(!open || !signedIn) && notice && <p role="alert">{notice}</p>}
       {open && signedIn && wallet && (
-        <dialog className="market-bid-dialog" ref={showDialog} aria-labelledby="bid-title" onCancel={event => {
+        <dialog className="market-action-dialog" ref={showDialog} aria-labelledby="bid-title" onCancel={event => {
           event.preventDefault();
           if (!sending.current) setOpen(false);
         }}>
@@ -324,7 +324,7 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
             ) : (
               <p>{auction.phase === 'BIDDING' ? '경매 상태를 확인하고 있습니다.' : '현재 이 경매에 입찰할 수 없습니다.'}</p>
             ))}
-            <div className="market-bid-actions">
+            <div className="market-dialog-actions">
               <button className="market-primary" type="submit"
                 disabled={busy || retryAt !== null || (!recorded && (!newBidAvailable || blocked))}>
                 {busy ? '제출 중' : recorded ? '같은 요청으로 다시 제출' : '입찰 제출'}

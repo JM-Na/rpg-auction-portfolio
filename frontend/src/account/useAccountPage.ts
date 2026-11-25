@@ -16,6 +16,15 @@ export function useAccountPage<Item>(readPage: (cursor: string | null, signal: A
   const pending = useRef<AbortController | null>(null);
   const retryTimer = useRef<number | null>(null);
 
+  const cancel = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    if (retryTimer.current !== null) {
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
+  }, []);
+
   const load = useCallback(async (cursor: string | null = null, memberId?: string) => {
     if (pending.current || retryTimer.current !== null) return;
     const controller = new AbortController();
@@ -67,15 +76,6 @@ export function useAccountPage<Item>(readPage: (cursor: string | null, signal: A
     let mounted = true;
     queueMicrotask(() => { if (mounted) void load(); });
 
-    function cancel() {
-      pending.current?.abort();
-      pending.current = null;
-      if (retryTimer.current !== null) {
-        window.clearTimeout(retryTimer.current);
-        retryTimer.current = null;
-      }
-    }
-
     function hideCachedPage(event: PageTransitionEvent) {
       if (!event.persisted) return;
       cancel();
@@ -95,7 +95,18 @@ export function useAccountPage<Item>(readPage: (cursor: string | null, signal: A
       window.removeEventListener('pagehide', hideCachedPage);
       window.removeEventListener('pageshow', restoreCachedPage);
     };
-  }, [load]);
+  }, [cancel, load]);
 
-  return { view, load, retryBlocked };
+  function reload() {
+    cancel();
+    void load();
+  }
+
+  function expireSession() {
+    cancel();
+    setRetryBlocked(false);
+    setView({ status: 'login-required' });
+  }
+
+  return { view, load, retryBlocked, reload, expireSession };
 }

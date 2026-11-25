@@ -161,7 +161,7 @@ export function SignupPage() {
           {needsLogout && <SignupSessionLogout onDone={cleanupFailed => {
             csrf.current = null;
             setNeedsLogout(false);
-            showFailure(cleanupFailed ? '로그아웃했습니다. 저장된 입찰 기록을 지우지 못했습니다.'
+            showFailure(cleanupFailed ? '로그아웃했습니다. 저장된 경매 요청을 지우지 못했습니다.'
               : '로그아웃했습니다. 가입 정보를 입력해 주세요.');
           }} />}
           {busy && <p role="status">가입을 처리하는 중입니다.</p>}

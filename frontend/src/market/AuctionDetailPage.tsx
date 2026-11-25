@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { clearPendingRegistrations } from '../account/pendingRegistration';
 import { DetailSession, useDetailSession } from '../auth/DetailSession';
 import { AuctionBid } from './AuctionBid';
 import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
@@ -179,13 +180,14 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
             status={sessionStatus} onRefresh={refreshSession} onLogout={() => {
               try {
                 clearPendingBids();
+                clearPendingRegistrations();
               } catch {
                 setLogoutCleanupFailed(true);
               }
               expire();
             }} />}
         </div>
-        {logoutCleanupFailed && <p role="alert">브라우저에 저장된 입찰 기록을 지우지 못했습니다.</p>}
+        {logoutCleanupFailed && <p role="alert">브라우저에 저장된 경매 요청을 지우지 못했습니다.</p>}
         {view.status === 'loading' && <p className="market-message" role="status">경매 상세를 불러오는 중입니다.</p>}
         {view.status === 'invalid-id' && <p className="market-message" role="alert">잘못된 경매 번호입니다.</p>}
         {view.status === 'missing' && <p className="market-message" role="alert">해당 경매를 찾을 수 없습니다.</p>}
