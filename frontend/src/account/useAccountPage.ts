@@ -10,7 +10,9 @@ type View<Item> = { status: 'loading' | 'failed' | 'login-required' } | {
   more: 'idle' | 'loading' | 'failed' | 'invalid-cursor';
 };
 
-export function useAccountPage<Item>(readPage: (cursor: string | null, signal: AbortSignal) => Promise<AccountPage<Item>>) {
+export function useAccountPage<Item>(
+  readPage: (cursor: string | null, signal: AbortSignal, memberId?: string) => Promise<AccountPage<Item>>,
+) {
   const [view, setView] = useState<View<Item>>({ status: 'loading' });
   const [retryBlocked, setRetryBlocked] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -34,7 +36,7 @@ export function useAccountPage<Item>(readPage: (cursor: string | null, signal: A
       ? { ...previous, more: 'loading' } : { status: 'loading' });
 
     try {
-      let page = await readPage(cursor, controller.signal);
+      let page = await readPage(cursor, controller.signal, memberId);
       if (controller.signal.aborted) return;
       if (cursor !== null && memberId !== page.memberId) {
         // 다른 회원의 응답에 사용한 커서는 현재 회원의 첫 페이지를 가리키지 않는다.
@@ -64,7 +66,7 @@ export function useAccountPage<Item>(readPage: (cursor: string | null, signal: A
           setRetryBlocked(false);
         }, failure.retrySeconds * 1_000);
       }
-      setView(previous => cursor !== null && previous.status === 'ready'
+      setView(previous => failure?.kind !== 'session-unverified' && cursor !== null && previous.status === 'ready'
         ? { ...previous, more: failure?.kind === 'invalid-cursor' ? 'invalid-cursor' : 'failed' }
         : { status: 'failed' });
     } finally {
@@ -97,16 +99,17 @@ export function useAccountPage<Item>(readPage: (cursor: string | null, signal: A
     };
   }, [cancel, load]);
 
-  function reload() {
+  const reload = useCallback(({ respectRetryAfter = false }: { respectRetryAfter?: boolean } = {}) => {
+    if (respectRetryAfter && retryTimer.current !== null) return;
     cancel();
     void load();
-  }
+  }, [cancel, load]);
 
-  function expireSession() {
+  const expireSession = useCallback(() => {
     cancel();
     setRetryBlocked(false);
     setView({ status: 'login-required' });
-  }
+  }, [cancel]);
 
   return { view, load, retryBlocked, reload, expireSession };
 }

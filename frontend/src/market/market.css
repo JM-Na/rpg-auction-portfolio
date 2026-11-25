@@ -51,6 +51,17 @@ body:has(.market) {
   padding-block: 1.5rem 2rem;
 }
 
+.market-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.sales-timing {
+  display: grid;
+  gap: 0.25rem;
+}
+
 .market-filters {
   display: grid;
   grid-template-columns: minmax(14rem, 1fr) minmax(10rem, 13rem) auto;

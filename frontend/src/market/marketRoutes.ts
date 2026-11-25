@@ -1,5 +1,8 @@
+import { phases, type Phase } from './auctionQuery';
+
 export const myBidsPath = '/account/bids';
 export const inventoryPath = '/account/inventory';
+export const mySalesPath = '/account/auctions';
 export const signupPath = '/signup';
 
 export function detailRouteId(pathname: string) {
@@ -34,7 +37,17 @@ function detailReturnPath(path: string) {
 }
 
 function returnPath(path: string) {
-  return path === myBidsPath || path === inventoryPath ? path : detailReturnPath(path);
+  if (path === myBidsPath || path === inventoryPath) return path;
+  if (!path.includes('#') && (path === mySalesPath || path.startsWith(`${mySalesPath}?`))) {
+    const phase = readMySalesPhase(path.slice(mySalesPath.length));
+    return phase === undefined ? mySalesPath : `${mySalesPath}?${new URLSearchParams({ phase })}`;
+  }
+  return detailReturnPath(path);
+}
+
+export function readMySalesPhase(search: string): Phase | undefined {
+  const phase = new URLSearchParams(search).get('phase');
+  return phase !== null && Object.hasOwn(phases, phase) ? phase as Phase : undefined;
 }
 
 function authHref(path: string, destination: string) {

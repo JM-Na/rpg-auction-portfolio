@@ -1,4 +1,5 @@
 import { retryAfterSeconds } from '../httpResponse';
+import { publishSessionChange } from './sessionChanges';
 
 export type Csrf = { headerName: string; token: string; memberId?: string };
 type Credentials = { loginId: string; password: string };
@@ -45,6 +46,7 @@ export async function postLogin(credentials: Credentials, csrf: Csrf) {
     body: JSON.stringify(credentials),
   });
   await requireSuccess(response);
+  publishSessionChange('login');
 }
 
 export async function postSignup(fields: SignupFields, csrf: Csrf) {
@@ -76,6 +78,7 @@ export async function postLogout(csrf: Csrf) {
   await requireSuccess(await fetch('/auth/logout', {
     method: 'POST', headers: { [csrf.headerName]: csrf.token },
   }));
+  publishSessionChange('logout');
 }
 
 export async function logoutCurrentSession() {
