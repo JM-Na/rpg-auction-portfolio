@@ -2,7 +2,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv } from 'vite';
 
 const apiRoutes = '^/(?:auctions|auth|me|members)(?:[/?]|$)';
-const screenRoutes = /^\/(?:market|account|login)(?:\/|$)/;
+const screenRoutes = /^\/(?:market|account|login)(?:\/|$)|^\/signup$/;
 
 export default defineConfig(({ mode }) => {
   const { RPG_AUCTION_API_TARGET } = loadEnv(mode, process.cwd(), 'RPG_AUCTION_');

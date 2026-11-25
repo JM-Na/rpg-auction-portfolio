@@ -1,4 +1,5 @@
 export const myBidsPath = '/account/bids';
+export const signupPath = '/signup';
 
 export function detailRouteId(pathname: string) {
   return /^\/market\/([^/]+)\/?$/.exec(pathname)?.[1];
@@ -35,9 +36,17 @@ function returnPath(path: string) {
   return path === myBidsPath ? myBidsPath : detailReturnPath(path);
 }
 
-export function loginHref(pathname: string, search: string) {
-  const returnTo = returnPath(pathname + search);
-  return returnTo === null ? '/login' : `/login?${new URLSearchParams({ returnTo })}`;
+function authHref(path: string, destination: string) {
+  const returnTo = returnPath(destination);
+  return returnTo === null ? path : `${path}?${new URLSearchParams({ returnTo })}`;
+}
+
+export function loginHref(pathname: string, search = '') {
+  return authHref('/login', pathname + search);
+}
+
+export function signupHref(destination: string) {
+  return authHref(signupPath, destination);
 }
 
 export function loginDestination(search: string) {

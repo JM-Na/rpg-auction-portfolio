@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { loginDestination, myBidsPath } from '../market/marketRoutes';
+import { loginDestination, myBidsPath, signupHref } from '../market/marketRoutes';
 import { AuthRequestError, fetchCsrf, postLogin } from './authApi';
+import { SignupSessionLogout } from './SignupSessionLogout';
 import '../market/market.css';
 
 type Notice = { message: string; fields: string[]; retrySeconds: number };
@@ -16,10 +17,14 @@ function loginFailureMessage(error: unknown) {
 
 export function LoginPage() {
   const [destination] = useState(() => loginDestination(window.location.search));
+  const signupOutcome = new URLSearchParams(window.location.search).get('signup');
+  const signupComplete = signupOutcome === 'complete';
+  const fromSignup = signupComplete || signupOutcome === 'check';
   const csrf = useRef<Awaited<ReturnType<typeof fetchCsrf>> | null>(null);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
+  const [needsLogout, setNeedsLogout] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [retryAt, setRetryAt] = useState<number | null>(null);
 
@@ -88,6 +93,12 @@ export function LoginPage() {
           showNotice(loginFailureMessage(error), error);
           return;
         }
+        if (fromSignup) {
+          csrf.current = null;
+          setNeedsLogout(true);
+          showNotice('이미 로그인되어 있습니다. 로그아웃한 뒤 가입한 계정으로 로그인해 주세요.');
+          return;
+        }
       }
 
       csrf.current = null;
@@ -125,12 +136,13 @@ export function LoginPage() {
       <div className="market-content market-login-content">
         <a className="market-back" href={destination}>{destinationLabel}</a>
         <div className="market-login-panel">
+          {signupComplete && !authenticated && <p role="status">회원가입이 완료되었습니다. 로그인해 주세요.</p>}
           {authenticated && notice && (
             <button className="market-primary" type="button" disabled={disabled} onClick={() => void retryToken()}>
               보안 토큰 다시 받기
             </button>
           )}
-          {!authenticated && (
+          {!authenticated && !needsLogout && (
             <form className="market-login-form" onSubmit={submit}>
               <div>
                 <label htmlFor="login-id">로그인 ID</label>
@@ -145,6 +157,13 @@ export function LoginPage() {
               <button className="market-primary" type="submit" disabled={disabled}>로그인</button>
             </form>
           )}
+          {needsLogout && <SignupSessionLogout onDone={cleanupFailed => {
+            csrf.current = null;
+            setNeedsLogout(false);
+            showNotice(cleanupFailed ? '로그아웃했습니다. 저장된 입찰 기록을 지우지 못했습니다.'
+              : '로그아웃했습니다. 가입한 계정으로 로그인해 주세요.');
+          }} />}
+          {!authenticated && !needsLogout && <p><a className="market-back" href={signupHref(destination)}>회원가입</a></p>}
           {busy && <p role="status">{authenticated ? '로그인한 세션을 준비하는 중입니다.' : '로그인하는 중입니다.'}</p>}
           {notice && <p role="alert">{notice.message}</p>}
           {notice && retryAt !== null && <p>{notice.retrySeconds}초 후 다시 시도할 수 있습니다.</p>}

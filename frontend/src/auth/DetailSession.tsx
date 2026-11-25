@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AuthRequestError, checkSession, fetchCsrf, postLogout } from './authApi';
+import { checkSession, logoutCurrentSession } from './authApi';
 
 type SessionStatus = 'checking' | 'anonymous' | 'failed' | 'authenticated';
 
@@ -62,12 +62,10 @@ export function DetailSession({ loginUrl, status, onRefresh, onLogout }: {
   async function logout() {
     setLogoutState('busy');
     try {
-      await postLogout(await fetchCsrf());
-    } catch (error) {
-      if (!(error instanceof AuthRequestError && error.code === 'AUTH_REQUIRED')) {
-        setLogoutState('failed');
-        return;
-      }
+      await logoutCurrentSession();
+    } catch {
+      setLogoutState('failed');
+      return;
     }
     setLogoutState('idle');
     onLogout();
