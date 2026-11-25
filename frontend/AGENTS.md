@@ -2,6 +2,7 @@
 
 `frontend/`와 프론트 전용 빌드·CI를 작업할 때 루트 지침과 [공통 PR·병합 절차](../docs/development-workflow.md#pr과-병합)를 함께 적용한다. [프론트엔드 작업 워크플로](../docs/monorepo-development-design.md#프론트엔드-작업-워크플로)
 
+- 사용자가 Squash merge 완료를 알리면 [공통 병합 후 절차](../docs/development-workflow.md#작업-단위-완료-확인)를 별도 요청 없이 수행한다. 프론트 CI 적용 여부는 병합된 변경 경로를 기준으로 판단한다.
 - 화면 전환과 사용자 안내는 [화면 흐름과 상태표](../docs/frontend-ux.md)를 따른다. 응답 필드와 오류 코드는 해당 API 계약 기준으로 처리하고, API 변경이 필요하면 화면과 계약에 미치는 영향을 함께 기록한다.
 - 브라우저에서 상대 URL로 API를 호출하고, 화면 경로와 API 경로를 구분한다. 로그인을 연결할 때는 세션 쿠키와 로그인 후 CSRF 토큰 재발급 절차를 따른다. [회원 가입·인증 설계](../docs/member-auth-design.md)
 - 입찰 같은 사용자 동작을 변경하면 성공과 실패 분기를 함께 검증한다. 응답 유실을 처리할 때는 기존 입찰 계약에 따라 같은 회원·요청 ID·금액으로 결과를 확인한다. [입찰 요구사항](../docs/bidding-requirements.md)
