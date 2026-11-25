@@ -1,5 +1,6 @@
 package com.example.rpgauction.member;
 
+import static com.example.rpgauction.web.AuctionHttp.authenticatedMemberId;
 import static com.example.rpgauction.web.AuctionHttp.fieldError;
 
 import java.net.URI;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,7 +57,7 @@ class SignupController {
 
     private final SignupService service;
 
-    /** 보안 필터가 노출한 CSRF 값을 구독해 필요한 경우 세션에 토큰을 저장하고, 클라이언트가 보낼 헤더 이름과 값을 반환한다. */
+    /** 같은 요청의 서버 세션에서 CSRF 토큰과 인증된 회원 ID를 반환한다. */
     @GetMapping("/auth/csrf")
     Mono<ResponseEntity<?>> csrf(ServerWebExchange exchange) {
         // WebFlux는 GET 매핑으로 HEAD도 처리할 수 있지만 토큰 발급은 GET에만 허용한다.
@@ -63,8 +65,10 @@ class SignupController {
             return Mono.error(new MethodNotAllowedException(exchange.getRequest().getMethod(), List.of(HttpMethod.GET)));
         }
         Mono<CsrfToken> token = exchange.getRequiredAttribute(CsrfToken.class.getName());
-        return token.<ResponseEntity<?>>map(value -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                        .body(new CsrfResponse(value.getHeaderName(), value.getToken())))
+        return token.flatMap(value -> authenticatedMemberId(exchange)
+                        .map(memberId -> new CsrfResponse(value.getHeaderName(), value.getToken(), memberId.toString()))
+                        .defaultIfEmpty(new CsrfResponse(value.getHeaderName(), value.getToken(), null)))
+                .<ResponseEntity<?>>map(body -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body))
                 .onErrorResume(SignupSecurity.SessionCapacity.class,
                         error -> Mono.just(SignupProblem.AUTH_CSRF_SESSION_CAPACITY.response()));
     }
@@ -189,7 +193,8 @@ class SignupController {
         }
     }
 
-    private record CsrfResponse(String headerName, String token) {
+    private record CsrfResponse(String headerName, String token,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) String memberId) {
     }
 
     private record MemberResponse(String memberId, String displayName, Instant createdAt) {

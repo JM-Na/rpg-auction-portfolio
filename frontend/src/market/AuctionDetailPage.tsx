@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DetailSession } from '../auth/DetailSession';
+import { DetailSession, useDetailSession } from '../auth/DetailSession';
+import { AuctionBid } from './AuctionBid';
 import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
-import { fetchAuctionDetail, filterParams, phases, readFilters, type AuctionDetail } from './auctionQuery';
+import { AuctionDetailQueryError, fetchAuctionDetail, filterParams, phases, readFilters,
+  type AuctionDetail } from './auctionQuery';
 import { loginHref, readAuctionId } from './marketRoutes';
+import { clearPendingBids } from './pendingBid';
 import './market.css';
 
 type DetailView = { status: 'loading' | 'invalid-id' | 'missing' | 'failed' } | {
@@ -10,6 +13,8 @@ type DetailView = { status: 'loading' | 'invalid-id' | 'missing' | 'failed' } | 
   auction: AuctionDetail;
   refresh: 'idle' | 'loading' | 'failed';
 };
+
+const biddingBoundaryRetryMs = 5_000;
 
 function marketHref() {
   const params = new URLSearchParams(window.location.search);
@@ -62,23 +67,38 @@ function AuctionFacts({ auction }: { auction: AuctionDetail }) {
 export function AuctionDetailPage({ routeId }: { routeId: string }) {
   const auctionId = readAuctionId(routeId);
   const [view, setView] = useState<DetailView>({ status: auctionId === null ? 'invalid-id' : 'loading' });
+  const [logoutCleanupFailed, setLogoutCleanupFailed] = useState(false);
+  const [queryRetryBlocked, setQueryRetryBlocked] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const queryRetryTimer = useRef<number | null>(null);
+  const currentAuction = useRef<AuctionDetail | null>(null);
   const checkedBoundary = useRef<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (auctionId === null || pending.current) return;
+  const load = useCallback(async (replace = false) => {
+    if (auctionId === null || queryRetryTimer.current !== null || (pending.current && !replace)) return;
+    pending.current?.abort();
 
     const controller = new AbortController();
     pending.current = controller;
+    currentAuction.current = null;
+    setQueryRetryBlocked(false);
     setView(previous => previous.status === 'ready' ? { ...previous, refresh: 'loading' } : { status: 'loading' });
 
     try {
       const result = await fetchAuctionDetail(auctionId, controller.signal);
       if (!controller.signal.aborted) {
+        currentAuction.current = result.status === 'ready' ? result.auction : null;
         setView(result.status === 'ready' ? { ...result, refresh: 'idle' } : result);
       }
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
+        if (error instanceof AuctionDetailQueryError && error.retrySeconds > 0) {
+          setQueryRetryBlocked(true);
+          queryRetryTimer.current = window.setTimeout(() => {
+            queryRetryTimer.current = null;
+            setQueryRetryBlocked(false);
+          }, error.retrySeconds * 1_000);
+        }
         setView(previous => previous.status === 'ready' ? { ...previous, refresh: 'failed' } : { status: 'failed' });
       }
     } finally {
@@ -91,17 +111,23 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
     return () => {
       pending.current?.abort();
       pending.current = null;
+      if (queryRetryTimer.current !== null) {
+        window.clearTimeout(queryRetryTimer.current);
+        queryRetryTimer.current = null;
+      }
     };
   }, [load]);
 
   const auction = view.status === 'ready' ? view.auction : null;
+  const { status: sessionStatus, refresh: refreshSession, expire } = useDetailSession(auction?.auctionId ?? null);
   const phase = auction?.phase;
   const boundary = phase === 'WAITING' ? auction?.startsAt : phase === 'BIDDING' ? auction?.endsAt : undefined;
   const refresh = view.status === 'ready' ? view.refresh : null;
 
   useEffect(() => {
     const boundaryKey = `${phase}:${boundary}`;
-    if (!boundary || refresh !== 'idle' || checkedBoundary.current === boundaryKey) return;
+    const alreadyChecked = checkedBoundary.current === boundaryKey;
+    if (!boundary || refresh !== 'idle' || (alreadyChecked && phase !== 'BIDDING')) return;
 
     const boundaryTime = Date.parse(boundary);
     let timer: number;
@@ -111,16 +137,32 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
         timer = window.setTimeout(scheduleCheck, Math.min(delay, 2_147_483_647));
         return;
       }
-      // 서버가 같은 단계를 반환해도 같은 시각에 자동 재조회를 반복하지 않는다.
       checkedBoundary.current = boundaryKey;
       void load();
     }
 
-    timer = window.setTimeout(scheduleCheck, 0);
+    // 마감 시각이 지났는데 서버가 BIDDING을 반환하면 간격을 두고 다시 확인한다.
+    timer = window.setTimeout(scheduleCheck, alreadyChecked ? biddingBoundaryRetryMs : 0);
     return () => window.clearTimeout(timer);
-  }, [boundary, load, phase, refresh]);
+  }, [auction, boundary, load, phase, refresh]);
 
   const showRefresh = phase === 'PENDING_SETTLEMENT' || (boundary !== undefined && Date.parse(boundary) <= Date.now());
+  function canStartBid() {
+    // CSRF 발급을 기다리는 동안 마감 재조회가 시작되면 새 입찰을 보류한다.
+    const current = currentAuction.current;
+    if (current?.phase !== 'BIDDING') return false;
+    return Date.now() < Date.parse(current.endsAt) || checkedBoundary.current === `BIDDING:${current.endsAt}`;
+  }
+
+  async function confirmBidPhase() {
+    const current = currentAuction.current;
+    if (current?.phase !== 'BIDDING') return false;
+    if (Date.now() < Date.parse(current.endsAt)) return true;
+
+    // 자동 조회 사이에 제출할 때도 직전 상세 응답으로 서버 단계를 확인한다.
+    await load();
+    return currentAuction.current?.phase === 'BIDDING';
+  }
 
   return (
     <main className="market market-detail">
@@ -133,17 +175,32 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
       <div className="market-content">
         <div className="market-detail-nav">
           <a className="market-back" href={marketHref()}>목록으로</a>
-          {auction && <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)} />}
+          {auction && <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)}
+            status={sessionStatus} onRefresh={refreshSession} onLogout={() => {
+              try {
+                clearPendingBids();
+              } catch {
+                setLogoutCleanupFailed(true);
+              }
+              expire();
+            }} />}
         </div>
+        {logoutCleanupFailed && <p role="alert">브라우저에 저장된 입찰 기록을 지우지 못했습니다.</p>}
         {view.status === 'loading' && <p className="market-message" role="status">경매 상세를 불러오는 중입니다.</p>}
         {view.status === 'invalid-id' && <p className="market-message" role="alert">잘못된 경매 번호입니다.</p>}
         {view.status === 'missing' && <p className="market-message" role="alert">해당 경매를 찾을 수 없습니다.</p>}
         {auction && <AuctionFacts auction={auction} />}
+        {auction && <AuctionBid auction={auction} auctionRefreshFailed={refresh === 'failed'}
+          auctionRetryBlocked={queryRetryBlocked}
+          canStartBid={canStartBid} confirmBidPhase={confirmBidPhase}
+          signedIn={sessionStatus === 'authenticated'}
+          onAuctionRefresh={() => void load(true)} onWalletRefresh={() => refreshSession(false)}
+          onSessionExpired={expire} />}
         {refresh === 'loading' && <p role="status">경매 상태를 확인하는 중입니다.</p>}
         {(view.status === 'failed' || refresh === 'failed') && (
           <div className="market-message">
             <p role="alert">{auction ? '경매 상태를 갱신하지 못했습니다.' : '경매 상세를 불러오지 못했습니다.'}</p>
-            <button type="button" onClick={() => void load()}>다시 시도</button>
+            <button type="button" disabled={queryRetryBlocked} onClick={() => void load()}>다시 시도</button>
           </div>
         )}
         {showRefresh && refresh !== 'failed' && (

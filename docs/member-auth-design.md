@@ -46,7 +46,8 @@
 
 ### CSRF 요청 흐름과 오류 우선순위
 
-- `WebSessionServerCsrfTokenRepository`로 토큰을 서버 세션에 보관한다. `GET /auth/csrf`는 프레임워크가 요청에 노출한 `Mono<CsrfToken>`을 구독해 `200 OK`와 `{"headerName":"X-CSRF-TOKEN","token":"…"}`, `Cache-Control: no-store`를 반환한다. 프레임워크의 XOR 요청 처리기를 유지하고 클라이언트는 받은 토큰 표현을 그대로 헤더에 보낸다. [Spring Security WebFlux CSRF](https://docs.spring.io/spring-security/reference/7.0/reactive/exploits/csrf.html)
+- `WebSessionServerCsrfTokenRepository`로 토큰을 서버 세션에 보관한다. `GET /auth/csrf`는 프레임워크가 요청에 노출한 `Mono<CsrfToken>`을 구독해 `200 OK`와 `headerName`, `token`, `Cache-Control: no-store`를 반환한다. 프레임워크의 XOR 요청 처리기를 유지하고 클라이언트는 받은 토큰 표현을 그대로 헤더에 보낸다. [Spring Security WebFlux CSRF](https://docs.spring.io/spring-security/reference/7.0/reactive/exploits/csrf.html)
+- [이슈 #57](https://github.com/JM-Na/rpg-auction/issues/57)의 미확정 입찰 복구에 사용할 응답 계약은 인증 세션에서 `memberId`를 추가한다. 토큰을 발급한 서버 세션의 Principal에서 얻은 양의 BIGINT 십진 문자열을 반환하며, 익명 응답에서는 이 필드를 생략한다. 프론트는 재로그인 후 저장한 회원과 이 값을 비교한다. 입찰 처리에 사용하는 회원 ID는 입찰 요청의 서버 Principal에서 읽는다. [미확정 입찰 보존과 재제출](frontend-ux.md#미확정-입찰-보존과-재제출)
 - 클라이언트는 가입·로그인 전에 세션 쿠키와 토큰을 받고, 해당 POST에 쿠키와 토큰 헤더를 함께 보낸다. 로그인 성공 시 기존 CSRF 토큰을 무효화하고, 클라이언트는 새 쿠키로 토큰을 다시 조회한 후 경매 쓰기나 로그아웃을 요청한다. 세션이 끝나면 새 세션과 토큰으로 시작한다.
 - 가입·로그인은 익명 접근을 허용하며 CSRF 누락·불일치는 `403 AUTH_CSRF_INVALID`다. 경매 쓰기와 로그아웃에서는 세션이 없거나 만료됐으면 CSRF 헤더 유무와 관계없이 `401 AUTH_REQUIRED`, 유효한 인증 세션에서 토큰 검사에 실패하면 `403 AUTH_CSRF_INVALID`를 반환한다. CSRF 실패 처리기는 보호 경로의 세션 인증 여부를 확인해 오류를 선택한다. CSRF에 실패한 요청은 컨트롤러에 도달하지 않는다.
 
@@ -87,7 +88,7 @@
 
 | 요청 | 정상 응답 | 주요 오류 |
 | --- | --- | --- |
-| `GET /auth/csrf` | `200 OK`, `headerName`, `token`과 필요한 경우 세션 쿠키 | 새 세션 용량 부족 시 `503 AUTH_CSRF_SESSION_CAPACITY` |
+| `GET /auth/csrf` | `200 OK`, `headerName`, `token`, 인증 세션에만 문자열 `memberId`(#57), 필요한 경우 세션 쿠키 | 새 세션 용량 부족 시 `503 AUTH_CSRF_SESSION_CAPACITY` |
 | `POST /members` · JSON `loginId`, `password`, `displayName` | `201 Created`, 문자열 `memberId`, `displayName`, UTC `createdAt`. 로그인은 별도 요청이다. | `400 MEMBER_INVALID_REQUEST`, `403 AUTH_CSRF_INVALID`, `409 MEMBER_LOGIN_ID_TAKEN` |
 | `POST /auth/login` · JSON `loginId`, `password` | `200 OK`, 세션 쿠키와 문자열 `memberId`, `displayName` | [로그인 오류 계약](#로그인-오류-계약) |
 | `POST /auth/logout` | 유효한 세션을 무효화하고 쿠키를 만료시킨 뒤 `204 No Content` | [로그아웃 오류 계약](#로그아웃-오류-계약) |

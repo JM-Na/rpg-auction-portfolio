@@ -19,7 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
-/** 세션에서 회원을 식별한 뒤 조회 조건을 검사하고 본인 지갑의 세 금액을 반환한다. */
+/** 세션에서 회원을 식별한 뒤 조회 조건을 검사하고 회원 ID와 본인 지갑 잔액을 반환한다. */
 @RestController
 class WalletQueryController {
     private static final Logger log = LoggerFactory.getLogger(WalletQueryController.class);
@@ -51,7 +51,7 @@ class WalletQueryController {
         return Mono.defer(() -> store.findOwned(memberId))
                 .timeout(QUERY_TIMEOUT)
                 .<ResponseEntity<?>>map(balance -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                        .body(new Wallet(balance.availableGold(), balance.reservedGold(),
+                        .body(new Wallet(Long.toString(memberId), balance.availableGold(), balance.reservedGold(),
                                 balance.availableGold() + balance.reservedGold())))
                 .switchIfEmpty(Mono.fromSupplier(() -> {
                     log.error("Wallet row missing for authenticated member memberId={}", memberId);
@@ -77,6 +77,6 @@ class WalletQueryController {
                 .body(response.getBody());
     }
 
-    private record Wallet(long availableGold, long reservedGold, long totalGold) {
+    private record Wallet(String memberId, long availableGold, long reservedGold, long totalGold) {
     }
 }

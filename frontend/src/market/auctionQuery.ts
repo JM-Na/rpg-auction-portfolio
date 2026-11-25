@@ -1,3 +1,5 @@
+import { retryAfterSeconds } from '../httpResponse';
+
 export const phases = {
   WAITING: '입찰 시작 전',
   BIDDING: '입찰 진행 중',
@@ -52,6 +54,12 @@ export class AuctionQueryError extends Error {
   }
 }
 
+export class AuctionDetailQueryError extends Error {
+  constructor(readonly retrySeconds: number) {
+    super('Auction detail request failed');
+  }
+}
+
 export async function fetchAuctionPage(filters: Filters, cursor: string | null, signal: AbortSignal): Promise<AuctionPage> {
   const params = filterParams(filters);
   if (cursor !== null) params.set('cursor', cursor);
@@ -72,7 +80,7 @@ export async function fetchAuctionDetail(auctionId: string, signal: AbortSignal)
   const response = await fetch(`/auctions/${auctionId}`, { signal });
   if (response.status === 400) return { status: 'invalid-id' } as const;
   if (response.status === 404) return { status: 'missing' } as const;
-  if (!response.ok) throw new Error('Auction detail request failed');
+  if (!response.ok) throw new AuctionDetailQueryError(retryAfterSeconds(response));
 
   const auction: AuctionDetail = await response.json();
   return { status: 'ready', auction } as const;

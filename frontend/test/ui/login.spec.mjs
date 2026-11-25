@@ -9,7 +9,7 @@ const item = {
 const detailPath = `/market/${item.auctionId}`;
 const testCredentials = { loginId: 'test_player', password: ' test player password ' };
 const csrfHeader = 'X-Playwright-Csrf';
-const wallet = { availableGold: 0, reservedGold: 0, totalGold: 0 };
+const wallet = { memberId: '7', availableGold: 0, reservedGold: 0, totalGold: 0 };
 
 function loginPath(returnTo) {
   return `/login?${new URLSearchParams({ returnTo })}`;

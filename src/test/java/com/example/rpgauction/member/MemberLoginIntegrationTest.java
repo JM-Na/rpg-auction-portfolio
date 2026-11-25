@@ -68,6 +68,10 @@ class MemberLoginIntegrationTest {
     @Test
     void rotatesSessionAndTokenAndRequiresLogoutBeforeSwitchingAccounts() {
         var anonymous = csrf(null);
+        client().get().uri("/auth/csrf").cookie("SESSION", anonymous.cookie()).exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().jsonPath("$.memberId").doesNotHaveJsonPath();
         String firstId = signup(anonymous, "sessionfirst");
         String secondId = signup(anonymous, "sessionsecond");
 
@@ -82,6 +86,10 @@ class MemberLoginIntegrationTest {
         var stale = new Csrf(cookie, anonymous.header(), anonymous.token());
         problem(post(stale, "/auth/logout").exchange(), 403, "AUTH_CSRF_INVALID");
         var current = csrf(cookie);
+        client().get().uri("/auth/csrf").cookie("SESSION", cookie).exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().jsonPath("$.memberId").value(String.class, id -> assertThat(id).isEqualTo(firstId));
         problem(post(stale, "/auth/login").exchange(), 403, "AUTH_CSRF_INVALID");
         problem(login(current, "sessionfirst", PASSWORD), 409, "AUTH_ALREADY_AUTHENTICATED");
         problem(login(current, "sessionsecond", PASSWORD), 409, "AUTH_ALREADY_AUTHENTICATED");
@@ -95,7 +103,11 @@ class MemberLoginIntegrationTest {
         problem(post(current, "/auth/logout").exchange(), 401, "AUTH_REQUIRED");
 
         var next = csrf(null);
-        assertThat(loginCookie(next, "sessionsecond", secondId)).isNotEqualTo(cookie);
+        String nextCookie = loginCookie(next, "sessionsecond", secondId);
+        assertThat(nextCookie).isNotEqualTo(cookie);
+        client().get().uri("/auth/csrf").cookie("SESSION", nextCookie).exchange()
+                .expectStatus().isOk().expectBody()
+                .jsonPath("$.memberId").value(String.class, id -> assertThat(id).isEqualTo(secondId));
     }
 
     @Test
@@ -106,7 +118,7 @@ class MemberLoginIntegrationTest {
         var bidder = csrf(null);
         String bidderId = signup(bidder, "auctionbidder");
         bidder = csrf(loginCookie(bidder, "auctionbidder", bidderId));
-        assertWallet(wallet(bidder.cookie()).exchange(), 1000, 0, 1000);
+        assertWallet(wallet(bidder.cookie()).exchange(), bidderId, 1000, 0, 1000);
 
         String cancellable = register(seller, item(Long.parseLong(sellerId)));
         problem(post(bidder, cancellable + "/cancel").header("X-Member-Id", sellerId).exchange(),
@@ -123,7 +135,7 @@ class MemberLoginIntegrationTest {
         post(bidder, open + "/bids").header("X-Member-Id", sellerId).contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(Map.of("requestId", UUID.randomUUID(), "amount", 500))
                 .exchange().expectStatus().isCreated();
-        assertWallet(wallet(bidder.cookie()).exchange(), 500, 500, 1000);
+        assertWallet(wallet(bidder.cookie()).exchange(), bidderId, 500, 500, 1000);
         assertThat(db.sql("SELECT bidder_id FROM bids WHERE auction_id = :id").bind("id", auction)
                 .map((row, meta) -> row.get(0, Long.class)).one().block(WAIT)).isEqualTo(Long.parseLong(bidderId));
         client().get().uri(open).exchange().expectStatus().isOk();
@@ -303,7 +315,7 @@ class MemberLoginIntegrationTest {
     void walletReadsOnlySessionMemberAndReturnsAZeroBalance() {
         var first = signedInMember("walletfirst");
         var second = signedInMember("walletsecond");
-        assertWallet(wallet(first.session().cookie()).exchange(), 1000, 0, 1000);
+        assertWallet(wallet(first.session().cookie()).exchange(), Long.toString(first.id()), 1000, 0, 1000);
 
         // 두 지갑의 잔액을 구분할 수 있도록 테스트에서 둘째 회원의 가입 보너스를 첫째에게 옮긴다.
         assertThat(db.sql("""
@@ -314,9 +326,9 @@ class MemberLoginIntegrationTest {
                 .fetch().rowsUpdated().block(WAIT)).isEqualTo(2);
 
         assertWallet(wallet(first.session().cookie()).header("X-Member-Id", Long.toString(second.id())).exchange(),
-                2000, 0, 2000);
+                Long.toString(first.id()), 2000, 0, 2000);
         assertWallet(wallet(second.session().cookie()).header("X-Member-Id", Long.toString(first.id())).exchange(),
-                0, 0, 0);
+                Long.toString(second.id()), 0, 0, 0);
     }
 
     /** 익명·만료 요청은 먼저 인증에서 거절하고, 인증된 요청은 미지원 쿼리 이름별로 오류를 반환한다. */
@@ -378,12 +390,13 @@ class MemberLoginIntegrationTest {
         return client().get().uri("/me/wallet").cookie("SESSION", cookie);
     }
 
-    private static void assertWallet(WebTestClient.ResponseSpec response, int available, int reserved, int total) {
+    private static void assertWallet(WebTestClient.ResponseSpec response, String memberId,
+            int available, int reserved, int total) {
         response.expectStatus().isOk().expectHeader().contentType(MediaType.APPLICATION_JSON)
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
                 .expectBody().json("""
-                        {"availableGold":%d,"reservedGold":%d,"totalGold":%d}
-                        """.formatted(available, reserved, total), JsonCompareMode.STRICT);
+                        {"memberId":"%s","availableGold":%d,"reservedGold":%d,"totalGold":%d}
+                        """.formatted(memberId, available, reserved, total), JsonCompareMode.STRICT);
     }
 
     private static void assertAuthRequired(WebTestClient.ResponseSpec response) {

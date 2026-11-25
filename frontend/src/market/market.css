@@ -209,6 +209,30 @@ body:has(.market) {
   margin: 0.75rem 0 0;
 }
 
+.market-bid-dialog {
+  width: min(calc(100% - 2rem), 30rem);
+  padding: 1.25rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.market-bid-dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
+.market-bid-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.market-bid-dialog label {
+  display: block;
+  margin-block-end: 0.35rem;
+}
+
 .market-detail-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
