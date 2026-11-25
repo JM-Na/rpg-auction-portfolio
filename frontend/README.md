@@ -51,3 +51,5 @@ Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chro
 성공하거나 오류가 나면 스모크가 시작한 브라우저, 개발 서버, Spring과 임시 컨테이너를 정리한다. 실행 ID와 실패한 단계를 콘솔에서 확인할 수 있다. 이 명령은 기존 `check`와 별도로 실행한다. [이슈 #72](https://github.com/JM-Na/rpg-auction/issues/72)
 
 GitHub Actions의 `Browser bid smoke`도 같은 명령을 실행한다. `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 가입·로그인·경매 등록 및 조회·입찰·지갑·내역 등 관련 백엔드 실행 경로가 바뀌면 적용한다. [워크플로와 적용 경로](../.github/workflows/web-smoke.yml)
+
+프론트 빌드 산출물을 실제 API와 같은 HTTPS 주소에서 제공하려면 [비공개 스테이징 배포](../docs/staging-deployment.md)를 따른다.
