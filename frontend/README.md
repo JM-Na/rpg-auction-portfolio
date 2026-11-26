@@ -46,9 +46,9 @@ Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chro
 | 현재 백엔드 실행 JAR 빌드 | `.\gradlew.bat --no-daemon bootJar` | `bash ./gradlew --no-daemon bootJar` |
 | 실제 API 거래 스모크 | `npm.cmd --prefix frontend run test:smoke` | `npm --prefix frontend run test:smoke` |
 
-실행마다 PostgreSQL 17 컨테이너와 Spring·Vite의 임시 루프백 포트를 사용한다. 판매자와 입찰자는 실제 API로 가입하고 별도 Chromium 세션에서 로그인한다. 판매자가 인벤토리에서 지급 아이템을 등록하고, 입찰자는 공개 경매 상세로 복귀해 500 Gold를 입찰한다. 입찰 내역과 예약 500 Gold를 확인한 뒤 실제 자동 정산까지 기다린다.
+실행마다 PostgreSQL 17 컨테이너와 Spring·Vite의 임시 루프백 포트를 사용한다. 판매자와 두 입찰자는 실제 API로 가입하고 각자의 Chromium 세션에서 로그인한다. 판매자가 지급 아이템을 등록하면 두 입찰자가 같은 공개 상세에서 500 Gold, 700 Gold 순으로 입찰한다. 각 입찰 응답과 최고가·입찰 내역을 확인한다. 700 Gold 입찰 후 첫 입찰자의 예약 500 Gold가 풀리고, 두 번째 입찰자의 700 Gold가 예약되는지 확인한다. [최고가 갱신 스모크 #84](https://github.com/JM-Na/rpg-auction/issues/84)
 
-시각 조정은 임시 DB에 등록한 해당 경매의 입찰 시작·마감 시점을 앞당기는 데 사용한다. 정산 후 판매 목록의 낙찰가와 확정 시각을 공개 상세와 비교한다. 판매자는 가용 1,500 Gold, 낙찰자는 가용 500 Gold이며 양쪽 예약 잔액은 0이다. 같은 아이템 ID의 인벤토리 이동과 DB 소유자도 확인한다. [거래 스모크 #78](https://github.com/JM-Na/rpg-auction/issues/78)
+임시 DB의 해당 경매 시각을 앞당기고 실제 배치가 낙찰을 확정할 때까지 기다린다. 판매 목록의 낙찰가 700 Gold와 확정 시각을 공개 상세와 비교한다. 판매자·첫 입찰자·낙찰자의 가용 잔액은 각각 1,700·1,000·300 Gold이고, 예약은 모두 0이며 총 Gold는 3,000이다. 같은 아이템 ID가 낙찰자에게 이전됐는지 인벤토리와 DB에서 확인한다. [거래 스모크 #78](https://github.com/JM-Na/rpg-auction/issues/78)
 
 별도 판매자 세션에서 등록 유예 중 취소의 `200` 응답과 판매 목록의 `CANCELLED` 표시, 같은 아이템의 반환을 검증한다. 반환된 아이템을 다시 등록하고 취소 확인창을 연 뒤 임시 DB에서 해당 경매의 입찰 시작 시각을 앞당긴다. `409 AUCTION_CANCEL_WINDOW_EXPIRED` 안내, 갱신된 판매 목록의 `BIDDING`, 같은 경매의 아이템 보관 상태 유지를 확인한다. [판매 취소 스모크 #80](https://github.com/JM-Na/rpg-auction/issues/80)
 
