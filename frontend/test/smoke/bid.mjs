@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect, request } from '@playwright/test';
 import { startEnvironment } from './environment.mjs';
 
 const timeout = 8_000;
@@ -501,12 +501,11 @@ async function assertSingleBid(page, memberId, { bidId, auctionId, amount, accep
   await assertWallet(page, memberId, initialGold - amount, amount);
 }
 
-async function verifyBidReplay(browser, environment) {
-  const { auctionId } = await openAuctionForSmoke(browser, environment, 'smoke_replay_seller', '응답 유실 판매자');
-  const context = await browser.newContext({ baseURL: environment.baseURL });
-  const page = await context.newPage();
-  page.setDefaultTimeout(timeout);
-  const bidder = await signUp(page, 'smoke_replay_bidder', '응답 유실 입찰자');
+async function readStoredBid(page, storageKey) {
+  return page.evaluate(key => JSON.parse(globalThis.sessionStorage.getItem(key)), storageKey);
+}
+
+async function submitBidAndLoseResponse(page, bidder, auctionId) {
   const { memberId } = bidder;
   const detailPath = `/market/${auctionId}`;
   const bidPath = `/auctions/${auctionId}/bids`;
@@ -527,23 +526,107 @@ async function verifyBidReplay(browser, environment) {
   const recoveryDialog = page.getByRole('dialog', { name: '미확정 입찰 확인' });
   await expect(recoveryDialog.getByRole('alert')).toContainText('입찰 접수 여부를 확인 중입니다.');
   const storageKey = `rpg-auction:pending-bid:${auctionId}:${memberId}`;
-  const pending = await page.evaluate(key => {
-    const raw = globalThis.sessionStorage.getItem(key);
-    return raw === null ? null : JSON.parse(raw);
-  }, storageKey);
-  assert.deepEqual(pending, { auctionId, memberId, ...first.request }, '유실 뒤 보존된 미확정 입찰');
+  const pending = { auctionId, memberId, ...first.request };
+  assert.deepEqual(await readStoredBid(page, storageKey), pending, '유실 뒤 보존된 미확정 입찰');
   await assertSingleBid(page, memberId, first.receipt);
   console.log(`응답 유실 전 실제 201 승인 및 재제출 전 입찰 #${first.receipt.bidId}·예약 ${firstBidGold} Gold 확인`);
+  return { detailPath, bidPath, first, storageKey, pending };
+}
 
+async function verifyRecoveredBid(page, { bidPath, first, storageKey, pending }) {
+  const recoveryDialog = page.getByRole('dialog', { name: '미확정 입찰 확인' });
   await expect(recoveryDialog.getByText(`원래 입찰 금액 ${firstBidGold} Gold`, { exact: true })).toBeVisible();
   const replayed = await verifyReplayedCreation(page, bidPath,
     recoveryDialog.getByRole('button', { name: '같은 요청으로 다시 제출' }), first);
   await expect(page.getByText(`입찰 접수 완료 · ${firstBidGold} Gold`, { exact: true })).toBeVisible();
   assert.equal(await page.evaluate(key => globalThis.sessionStorage.getItem(key), storageKey), null,
-    '확정 후 삭제된 미확정 입찰');
-  await assertSingleBid(page, memberId, replayed);
+    '확정 후 삭제된 미확정 입찰 키');
+  await assertSingleBid(page, pending.memberId, replayed);
   await verifyBidHistory(page, replayed);
   console.log(`입찰 #${replayed.bidId}의 기존 201·본문·Location 재사용 및 예약 ${firstBidGold} Gold 유지 확인`);
+}
+
+async function verifyBidReplay(browser, environment) {
+  const { auctionId } = await openAuctionForSmoke(browser, environment, 'smoke_replay_seller', '응답 유실 판매자');
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  const page = await context.newPage();
+  page.setDefaultTimeout(timeout);
+  const bidder = await signUp(page, 'smoke_replay_bidder', '응답 유실 입찰자');
+  const lostBid = await submitBidAndLoseResponse(page, bidder, auctionId);
+  await verifyRecoveredBid(page, lostBid);
+}
+
+async function invalidateBidSession(page, memberId) {
+  // 별도 API 클라이언트에서 서버 세션을 무효화해 원래 탭의 쿠키와 sessionStorage를 건드리지 않는다.
+  const session = await request.newContext({
+    baseURL: new URL(page.url()).origin,
+    storageState: { cookies: await page.context().cookies(page.url()), origins: [] },
+    timeout,
+  });
+  try {
+    const csrf = await requestJson(session, 'GET', '/auth/csrf', 200);
+    assert.equal(csrf.memberId, memberId, '무효화할 세션의 회원');
+    const logout = await session.post('/auth/logout', { headers: { [csrf.headerName]: csrf.token } });
+    assert.equal(logout.status(), 204, '서버 세션 무효화');
+  } finally {
+    await session.dispose();
+  }
+
+  const [wallet] = await Promise.all([
+    page.waitForResponse(response => matchesResponse(response, 'GET', '/me/wallet')),
+    page.reload(),
+  ]);
+  assert.equal((await readJson(wallet, 401, '만료된 세션의 지갑 조회')).code, 'AUTH_REQUIRED');
+  await expect(page.getByRole('link', { name: '로그인', exact: true })).toBeVisible();
+}
+
+async function verifyBidSessionRecovery(browser, environment) {
+  const { auctionId } = await openAuctionForSmoke(browser, environment, 'smoke_session_seller', '세션 복구 판매자');
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(timeout);
+    const bidder = await signUp(page, 'smoke_session_bidder', '세션 복구 입찰자');
+    const other = await signUp(page, 'smoke_session_other', '다른 회원');
+    assert.notEqual(other.memberId, bidder.memberId);
+    const lostBid = await submitBidAndLoseResponse(page, bidder, auctionId);
+    const { bidPath, detailPath, first, storageKey, pending } = lostBid;
+
+    let bidPosts = 0;
+    page.on('request', outgoing => {
+      if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === bidPath) bidPosts++;
+    });
+    await invalidateBidSession(page, bidder.memberId);
+    assert.deepEqual(await readStoredBid(page, storageKey), pending, '세션 만료 후 보존된 미확정 입찰');
+
+    await loginFrom(page, other, detailPath);
+    await page.getByRole('button', { name: '입찰하기', exact: true }).click();
+    const newBid = page.getByRole('dialog', { name: '입찰하기' });
+    await expect(newBid.getByLabel('입찰 금액')).toHaveValue('');
+    await expect(page.getByRole('button', { name: '미확정 입찰 확인' })).toHaveCount(0);
+    await expect(page.getByText(/^원래 입찰 금액/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '같은 요청으로 다시 제출' })).toHaveCount(0);
+    assert.deepEqual(await requestJson(page.request, 'GET', '/me/bids', 200),
+      { memberId: other.memberId, items: [], nextCursor: null }, '다른 회원의 빈 입찰 내역');
+    await assertWallet(page, other.memberId, initialGold, 0);
+    assert.equal(bidPosts, 0, '다른 회원 세션의 입찰 POST');
+    assert.deepEqual(await readStoredBid(page, storageKey), pending, '계정 불일치 후 보존된 미확정 입찰');
+    console.log('세션 만료 후 다른 회원에게 원래 입찰이 표시·전송되지 않고 지갑과 입찰 내역이 유지됨을 확인');
+
+    await invalidateBidSession(page, other.memberId);
+    await loginFrom(page, bidder, detailPath);
+    const csrf = await requestJson(page.request, 'GET', '/auth/csrf', 200);
+    assert.equal(csrf.memberId, bidder.memberId, '재로그인 세션의 CSRF 회원');
+    await assertSingleBid(page, bidder.memberId, first.receipt);
+    await page.getByRole('button', { name: '미확정 입찰 확인' }).click();
+    await expect(page.getByRole('button', { name: '같은 요청으로 다시 제출' })).toBeEnabled();
+    assert.equal(bidPosts, 0, '재로그인과 모달 열기 후 자동 입찰 POST');
+    await verifyRecoveredBid(page, lostBid);
+    assert.equal(bidPosts, 1, '사용자 재제출로 전송한 입찰 POST 한 건');
+    console.log(`같은 회원 재로그인 후 입찰 #${first.receipt.bidId}의 기존 승인을 복구하고 예약 한 건 유지 확인`);
+  } finally {
+    await context.close();
+  }
 }
 
 async function assertSingleHeldAuction(page, sellerId, { auctionId, itemId }) {
@@ -746,6 +829,9 @@ try {
   console.log('입찰 승인 응답 유실과 같은 요청 재제출 검증');
   await verifyBidReplay(browser, environment);
 
+  console.log('입찰 응답 유실과 세션 만료 후 같은 회원의 승인 복구 검증');
+  await verifyBidSessionRecovery(browser, environment);
+
   console.log('판매 등록 응답 유실과 같은 요청 재제출 검증');
   await verifyRegistrationReplay(browser, environment);
 
@@ -758,4 +844,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰 복구 검증 통과');
