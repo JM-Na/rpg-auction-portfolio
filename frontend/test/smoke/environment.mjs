@@ -208,6 +208,21 @@ export async function startEnvironment(resources, signal) {
         RETURNING a.id`;
       if (await query(sql) !== auctionId) throw new Error('테스트 경매 한 건의 마감 시각을 조정하지 못했습니다.');
     },
+    async expireAuctionWithoutBids({ auctionId, sellerId, itemId }) {
+      assertTestIds(auctionId, sellerId, itemId);
+      // 유예와 입찰 기간을 보존한 채 시각을 앞당긴다. 상태 변경은 실제 배치가 수행한다.
+      const sql = `WITH cutoff AS (SELECT statement_timestamp() - interval '1 second' AS ends_at)
+        UPDATE auctions a
+        SET listed_at = cutoff.ends_at - (a.ends_at - a.listed_at),
+            starts_at = cutoff.ends_at - (a.ends_at - a.starts_at),
+            ends_at = cutoff.ends_at
+        FROM cutoff
+        WHERE a.id = ${auctionId} AND a.seller_id = ${sellerId} AND a.item_id = ${itemId}
+          AND a.status = 'OPEN' AND a.starts_at > statement_timestamp() AND a.current_bid_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM bids b WHERE b.auction_id = a.id)
+        RETURNING a.id`;
+      if (await query(sql) !== auctionId) throw new Error(`입찰 없는 테스트 경매 #${auctionId}의 마감 시각을 조정하지 못했습니다.`);
+    },
     async readItemOwner(itemId) {
       assertTestIds(itemId);
       return query(`SELECT owner_member_id FROM item_instances WHERE id = ${itemId}`);

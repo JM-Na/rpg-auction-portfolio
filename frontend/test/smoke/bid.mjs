@@ -157,38 +157,39 @@ async function verifyBid(page, bidder, { auctionId, itemName }) {
   return receipt;
 }
 
-async function waitForSettlement(page, auctionId) {
+async function waitForSettlement(page, auctionId, phase) {
   let detail;
   await expect.poll(async () => {
     detail = await requestJson(page.request, 'GET', '/auctions/' + auctionId, 200);
     return detail.phase;
-  }, { timeout: 30_000, message: '자동 정산된 경매 #' + auctionId }).toBe('SOLD');
+  }, { timeout: 30_000, message: `경매 #${auctionId} 자동 정산 (${phase})` }).toBe(phase);
   assert.equal(detail.status, 'CLOSED');
-  assert.equal(detail.highestBidGold, bidGold, '공개 경매 상세의 낙찰가');
   assert.ok(Number.isFinite(Date.parse(detail.finalizedAt)), '공개 경매 상세의 정산 확정 시각');
   return detail;
 }
 
-async function verifySaleResult(page, auction, detail) {
+async function openSettledSale(page, auction, { phase, finalizedAt }) {
   await page.getByRole('link', { name: '내 판매 경매' }).click();
-  await page.getByLabel('경매 단계').selectOption('SOLD');
+  await page.getByLabel('경매 단계').selectOption(phase);
   await page.getByRole('button', { name: '적용', exact: true }).click();
-  await expect(page).toHaveURL('/account/auctions?phase=SOLD');
+  await expect(page).toHaveURL('/account/auctions?phase=' + phase);
 
-  const rows = page.getByRole('list', { name: '판매 경매' }).getByRole('listitem');
-  await expect(rows).toHaveCount(1);
-  await expect(rows.getByRole('link', { name: auction.itemName, exact: true }))
+  const row = page.getByRole('list', { name: '판매 경매' }).getByRole('listitem');
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole('link', { name: auction.itemName, exact: true }))
     .toHaveAttribute('href', '/market/' + auction.auctionId);
-  await expect(rows.getByText('낙찰 완료', { exact: true })).toBeVisible();
-  await expect(rows.getByText('낙찰가', { exact: true })).toBeVisible();
-  await expect(rows.getByText(detail.highestBidGold + ' Gold', { exact: true })).toBeVisible();
-  await expect(rows.locator('time').last()).toHaveAttribute('datetime', detail.finalizedAt);
+  await expect(row.locator('time').last()).toHaveAttribute('datetime', finalizedAt);
+  return row;
 }
 
 async function verifySettlement(sellerPage, bidderPage, auction, bidderId, environment) {
   const { auctionId, sellerId, itemId } = auction;
-  const detail = await waitForSettlement(sellerPage, auctionId);
-  await verifySaleResult(sellerPage, auction, detail);
+  const detail = await waitForSettlement(sellerPage, auctionId, 'SOLD');
+  assert.equal(detail.highestBidGold, bidGold, '공개 경매 상세의 낙찰가');
+  const sale = await openSettledSale(sellerPage, auction, detail);
+  await expect(sale.getByText('낙찰 완료', { exact: true })).toBeVisible();
+  await expect(sale.getByText('낙찰가', { exact: true })).toBeVisible();
+  await expect(sale.getByText(detail.highestBidGold + ' Gold', { exact: true })).toBeVisible();
 
   console.log('정산 후 지갑과 아이템 소유권 검증');
   const [sellerWallet, bidderWallet] = await Promise.all([
@@ -244,15 +245,15 @@ async function confirmCancellation(page, dialog, auctionId) {
   return response;
 }
 
-async function openCancellationInventory(page, { sellerId, itemId, itemName }) {
+async function openSingleItemInventory(page, { sellerId, itemId, itemName }) {
   const [response] = await Promise.all([
     page.waitForResponse(response => matchesResponse(response, 'GET', '/me/items')),
     page.getByRole('link', { name: '내 인벤토리' }).click(),
   ]);
-  const items = ownedItems(await readJson(response, 200, '취소 요청 후 판매자 인벤토리 화면 조회'), sellerId);
-  assert.equal(items.length, 1, '취소 요청 후 판매자의 아이템 수');
+  const items = ownedItems(await readJson(response, 200, '판매자 인벤토리 화면 조회'), sellerId);
+  assert.equal(items.length, 1, '판매자 인벤토리의 아이템 수');
   const [item] = items;
-  assert.equal(item.itemId, itemId, '취소 요청 전후의 아이템 ID');
+  assert.equal(item.itemId, itemId, '경매에 등록한 아이템 ID');
   const row = page.getByRole('list', { name: '보유 아이템' }).getByRole('listitem');
   await expect(row).toHaveCount(1);
   await expect(row.getByRole('heading', { name: itemName, exact: true })).toBeVisible();
@@ -273,7 +274,7 @@ async function verifyCancellation(page, sellerId, environment) {
   await expect(row.locator('time').last()).toHaveAttribute('datetime', receipt.cancelledAt);
   await expect(row.getByRole('button', { name: '판매 취소', exact: true })).toHaveCount(0);
 
-  const returned = await openCancellationInventory(page, auction);
+  const returned = await openSingleItemInventory(page, auction);
   assert.equal(returned.item.status, 'AVAILABLE');
   assert.equal(returned.item.holdingAuctionId, null);
   await expect(returned.row.getByText('판매 가능', { exact: true })).toBeVisible();
@@ -298,12 +299,36 @@ async function verifyCancellation(page, sellerId, environment) {
   assert.equal(detail.status, 'OPEN');
   assert.equal(detail.phase, 'BIDDING');
   assert.equal(detail.finalizedAt, null);
-  const held = await openCancellationInventory(page, nextAuction);
+  const held = await openSingleItemInventory(page, nextAuction);
   assert.equal(held.item.status, 'AUCTION_HELD');
   assert.equal(held.item.holdingAuctionId, nextAuction.auctionId);
   await expect(held.row.getByText('경매 보관 중', { exact: true })).toBeVisible();
   await expect(held.row.getByRole('link', { name: '경매 상세' }))
     .toHaveAttribute('href', '/market/' + nextAuction.auctionId);
+}
+
+async function verifyUnsold(page, sellerId, environment) {
+  console.log('유찰 검증용 아이템 판매 등록');
+  const auction = await registerAuction(page, sellerId);
+  const before = await assertWallet(page, sellerId, initialGold, 0);
+
+  console.log('경매 ' + auction.auctionId + ' 자동 유찰과 판매 목록 검증');
+  await environment.expireAuctionWithoutBids(auction);
+  const detail = await waitForSettlement(page, auction.auctionId, 'UNSOLD');
+  assert.equal(detail.highestBidGold, null, '유찰 경매의 최고 입찰가');
+  const sale = await openSettledSale(page, auction, detail);
+  await expect(sale.getByText('유찰', { exact: true })).toBeVisible();
+
+  console.log('유찰 후 같은 아이템 반환과 Gold 잔액 유지 검증');
+  const { row, item } = await openSingleItemInventory(page, auction);
+  assert.equal(item.status, 'AVAILABLE');
+  assert.equal(item.holdingAuctionId, null);
+  await expect(row.getByText('판매 가능', { exact: true })).toBeVisible();
+  await expect(row.getByRole('button', { name: '판매 등록', exact: true })).toBeVisible();
+  assert.equal(await environment.readItemOwner(auction.itemId), sellerId, '유찰 아이템의 DB 소유자');
+
+  const after = await requestJson(page.request, 'GET', '/me/wallet', 200);
+  assert.deepEqual(after, before, '유찰 전후 같은 판매자의 가용·예약·총 Gold');
 }
 
 function reportFailure(error, interrupted) {
@@ -361,6 +386,14 @@ try {
   const cancellationSeller = await signUp(cancellationPage, 'smoke_cancel_seller', '스모크 취소 판매자');
   await loginSeller(cancellationPage, cancellationSeller);
   await verifyCancellation(cancellationPage, cancellationSeller.memberId, environment);
+
+  console.log('유찰 검증용 판매자 가입·로그인');
+  const unsoldContext = await browser.newContext({ baseURL });
+  const unsoldPage = await unsoldContext.newPage();
+  unsoldPage.setDefaultTimeout(timeout);
+  const unsoldSeller = await signUp(unsoldPage, 'smoke_unsold_seller', '스모크 유찰 판매자');
+  await loginSeller(unsoldPage, unsoldSeller);
+  await verifyUnsold(unsoldPage, unsoldSeller.memberId, environment);
 } catch (error) {
   reportFailure(error, controller.signal.reason?.message);
   process.exitCode = 1;
@@ -368,4 +401,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·입찰·자동 정산과 유예 중 취소·유예 종료 거절 검증 통과');
+if (!process.exitCode) console.log('판매 등록·입찰·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰 검증 통과');
