@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { AuthRequestError, fetchCsrf } from '../auth/authApi';
 import { goldFormat, timeFormat } from '../market/auctionPresentation';
 import { maximumStartingBid, postAuctionRegistration, type AuctionRegistrationReceipt } from './auctionRegistrationApi';
@@ -11,6 +11,7 @@ export type RegistrationSelection = { kind: 'new'; itemId: string; itemName: str
 type Props = {
   selection: RegistrationSelection;
   memberId: string;
+  visible: boolean;
   onClose: (refreshInventory: boolean) => void;
   onDeferred: (message: string) => void;
   onSessionChange: (expired: boolean) => void;
@@ -24,11 +25,7 @@ const rejections = {
   AUCTION_REQUEST_CONFLICT: '이 요청 ID로 다른 등록 내용이 이미 확정됐습니다. 인벤토리를 확인해 주세요.',
 } as const;
 
-function showDialog(dialog: HTMLDialogElement | null) {
-  if (dialog && !dialog.open) dialog.showModal();
-}
-
-export function AuctionRegistrationDialog({ selection, memberId, onClose, onDeferred, onSessionChange }: Props) {
+export function AuctionRegistrationDialog({ selection, memberId, visible, onClose, onDeferred, onSessionChange }: Props) {
   const [gold, setGold] = useState('');
   const [hours, setHours] = useState('');
   const [errors, setErrors] = useState({ gold: '', hours: '' });
@@ -38,6 +35,11 @@ export function AuctionRegistrationDialog({ selection, memberId, onClose, onDefe
   const [receipt, setReceipt] = useState<AuctionRegistrationReceipt | null>(null);
   const [rejected, setRejected] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const updateDialog = useCallback((dialog: HTMLDialogElement | null) => {
+    if (!dialog) return;
+    if (visible && !dialog.open) dialog.showModal();
+    if (!visible && dialog.open) dialog.close();
+  }, [visible]);
 
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -163,7 +165,7 @@ export function AuctionRegistrationDialog({ selection, memberId, onClose, onDefe
   }
 
   return (
-    <dialog className="market-action-dialog" ref={showDialog} aria-labelledby="registration-title" onCancel={event => {
+    <dialog className="market-action-dialog" ref={updateDialog} aria-labelledby="registration-title" onCancel={event => {
       event.preventDefault();
       close();
     }}>

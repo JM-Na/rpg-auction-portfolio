@@ -12,11 +12,12 @@ export type InventoryItem = { itemId: string; itemName: string } & (
 type Props = {
   items: InventoryItem[];
   memberId: string;
+  hidden: boolean;
   onRefresh: () => void;
   onSessionExpired: () => void;
 };
 
-export function InventorySales({ items, memberId, onRefresh, onSessionExpired }: Props) {
+export function InventorySales({ items, memberId, hidden, onRefresh, onSessionExpired }: Props) {
   const [selection, setSelection] = useState<RegistrationSelection | null>(null);
   const [records, setRecords] = useState<PendingRegistration[]>([]);
   const [verificationFailed, setVerificationFailed] = useState(false);
@@ -94,7 +95,7 @@ export function InventorySales({ items, memberId, onRefresh, onSessionExpired }:
   }
 
   return (
-    <>
+    <div hidden={hidden}>
       {notice && <p className="market-message" role="alert">{notice}</p>}
       {verificationFailed && (
         <div className="market-message">
@@ -141,6 +142,7 @@ export function InventorySales({ items, memberId, onRefresh, onSessionExpired }:
         </ul>
       ) : <p className="market-message" role="status">보유한 아이템이 없습니다.</p>}
       {selection && <AuctionRegistrationDialog selection={selection} memberId={memberId}
+        visible={!hidden}
         onSessionChange={sessionChanged} onDeferred={message => {
           setSelection(null);
           setNotice(message);
@@ -150,6 +152,6 @@ export function InventorySales({ items, memberId, onRefresh, onSessionExpired }:
           if (refresh) onRefresh();
           else checkSavedRequests();
         }} />}
-    </>
+    </div>
   );
 }

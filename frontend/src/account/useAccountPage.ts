@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { subscribeToSessionChanges } from '../auth/sessionChanges';
 import { AccountPageError, type AccountPage } from './accountPageQuery';
 
 type View<Item> = { status: 'loading' | 'failed' | 'login-required' } | {
@@ -12,28 +13,34 @@ type View<Item> = { status: 'loading' | 'failed' | 'login-required' } | {
 
 export function useAccountPage<Item>(
   readPage: (cursor: string | null, signal: AbortSignal, memberId?: string) => Promise<AccountPage<Item>>,
+  { watchSession = false }: { watchSession?: boolean } = {},
 ) {
   const [view, setView] = useState<View<Item>>({ status: 'loading' });
   const [retryBlocked, setRetryBlocked] = useState(false);
+  const [sessionCheck, setSessionCheck] = useState<'loading' | 'failed' | null>(null);
   const pending = useRef<AbortController | null>(null);
-  const retryTimer = useRef<number | null>(null);
+  const retry = useRef<{ timer: number; onElapsed?: () => void } | null>(null);
 
   const cancel = useCallback(() => {
     pending.current?.abort();
     pending.current = null;
-    if (retryTimer.current !== null) {
-      window.clearTimeout(retryTimer.current);
-      retryTimer.current = null;
+    if (retry.current !== null) {
+      window.clearTimeout(retry.current.timer);
+      retry.current = null;
     }
   }, []);
 
-  const load = useCallback(async (cursor: string | null = null, memberId?: string) => {
-    if (pending.current || retryTimer.current !== null) return;
+  const load = useCallback(async (cursor: string | null = null, memberId?: string,
+    { keepView = false }: { keepView?: boolean } = {}) => {
+    if (pending.current || retry.current !== null) return;
     const controller = new AbortController();
     pending.current = controller;
     setRetryBlocked(false);
-    setView(previous => cursor !== null && previous.status === 'ready'
-      ? { ...previous, more: 'loading' } : { status: 'loading' });
+    setSessionCheck(keepView ? 'loading' : null);
+    if (!keepView) {
+      setView(previous => cursor !== null && previous.status === 'ready'
+        ? { ...previous, more: 'loading' } : { status: 'loading' });
+    }
 
     try {
       let page = await readPage(cursor, controller.signal, memberId);
@@ -52,20 +59,31 @@ export function useAccountPage<Item>(
         nextCursor: page.nextCursor,
         more: 'idle',
       }));
+      setSessionCheck(null);
     } catch (error) {
       if (controller.signal.aborted) return;
       const failure = error instanceof AccountPageError ? error : null;
       if (failure?.kind === 'login-required') {
         setView({ status: 'login-required' });
+        setSessionCheck(null);
         return;
       }
       if (failure && failure.retrySeconds > 0) {
         setRetryBlocked(true);
-        retryTimer.current = window.setTimeout(() => {
-          retryTimer.current = null;
+        const timer = window.setTimeout(() => {
+          const onElapsed = retry.current?.onElapsed;
+          retry.current = null;
           setRetryBlocked(false);
+          onElapsed?.();
         }, failure.retrySeconds * 1_000);
+        retry.current = { timer };
       }
+      if (keepView && failure?.kind !== 'session-unverified') {
+        // 조회 실패 중에도 입력은 숨긴 채 유지하고, 재조회 결과로 회원을 확인한다.
+        setSessionCheck('failed');
+        return;
+      }
+      setSessionCheck(null);
       setView(previous => failure?.kind !== 'session-unverified' && cursor !== null && previous.status === 'ready'
         ? { ...previous, more: failure?.kind === 'invalid-cursor' ? 'invalid-cursor' : 'failed' }
         : { status: 'failed' });
@@ -74,33 +92,10 @@ export function useAccountPage<Item>(
     }
   }, [readPage]);
 
-  useEffect(() => {
-    let mounted = true;
-    queueMicrotask(() => { if (mounted) void load(); });
-
-    function hideCachedPage(event: PageTransitionEvent) {
-      if (!event.persisted) return;
-      cancel();
-      // 뒤로 가기 캐시에서 회원의 목록을 다시 표시하기 전에 현재 세션으로 조회한다.
-      flushSync(() => setView({ status: 'loading' }));
-    }
-
-    function restoreCachedPage(event: PageTransitionEvent) {
-      if (event.persisted) void load();
-    }
-
-    window.addEventListener('pagehide', hideCachedPage);
-    window.addEventListener('pageshow', restoreCachedPage);
-    return () => {
-      mounted = false;
-      cancel();
-      window.removeEventListener('pagehide', hideCachedPage);
-      window.removeEventListener('pageshow', restoreCachedPage);
-    };
-  }, [cancel, load]);
+  const revalidate = useCallback(() => void load(null, undefined, { keepView: true }), [load]);
 
   const reload = useCallback(({ respectRetryAfter = false }: { respectRetryAfter?: boolean } = {}) => {
-    if (respectRetryAfter && retryTimer.current !== null) return;
+    if (respectRetryAfter && retry.current !== null) return;
     cancel();
     void load();
   }, [cancel, load]);
@@ -108,8 +103,77 @@ export function useAccountPage<Item>(
   const expireSession = useCallback(() => {
     cancel();
     setRetryBlocked(false);
+    setSessionCheck(null);
     setView({ status: 'login-required' });
   }, [cancel]);
 
-  return { view, load, retryBlocked, reload, expireSession };
+  useEffect(() => {
+    let mounted = true;
+    let wasAway = document.visibilityState === 'hidden';
+    queueMicrotask(() => { if (mounted) void load(); });
+
+    function hideCachedPage(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      cancel();
+      // 뒤로 가기 캐시에서 회원의 목록을 다시 표시하기 전에 현재 세션으로 조회한다.
+      flushSync(() => {
+        setSessionCheck(null);
+        setView({ status: 'loading' });
+      });
+    }
+
+    function restoreCachedPage(event: PageTransitionEvent) {
+      if (event.persisted) {
+        wasAway = false;
+        void load();
+      }
+    }
+
+    function markAway() {
+      wasAway = true;
+    }
+
+    function revalidateOnReturn() {
+      if (!wasAway || document.visibilityState !== 'visible') return;
+      wasAway = false;
+      // 확인 중에는 기존 목록을 가리고, 같은 회원이면 판매 등록 입력을 이어서 사용한다.
+      setSessionCheck('loading');
+      if (retry.current !== null) {
+        retry.current.onElapsed = revalidate;
+        return;
+      }
+      cancel();
+      revalidate();
+    }
+
+    function visibilityChanged() {
+      if (document.visibilityState === 'hidden') markAway();
+      else revalidateOnReturn();
+    }
+
+    window.addEventListener('pagehide', hideCachedPage);
+    window.addEventListener('pageshow', restoreCachedPage);
+    const unsubscribe = watchSession ? subscribeToSessionChanges(change => {
+      if (change === 'logout') expireSession();
+      else reload();
+    }) : undefined;
+    if (watchSession) {
+      window.addEventListener('blur', markAway);
+      window.addEventListener('focus', revalidateOnReturn);
+      document.addEventListener('visibilitychange', visibilityChanged);
+    }
+    return () => {
+      mounted = false;
+      cancel();
+      unsubscribe?.();
+      window.removeEventListener('blur', markAway);
+      window.removeEventListener('focus', revalidateOnReturn);
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      window.removeEventListener('pagehide', hideCachedPage);
+      window.removeEventListener('pageshow', restoreCachedPage);
+    };
+  }, [cancel, expireSession, load, reload, revalidate, watchSession]);
+
+  const retryFirstPage = sessionCheck === 'failed' ? revalidate : () => void load();
+  return { view, load, retryBlocked, sessionCheck, retryFirstPage, reload, expireSession };
 }

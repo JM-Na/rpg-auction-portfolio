@@ -27,7 +27,8 @@ function BidResults({ items }: { items: Bid[] }) {
 }
 
 export function MyBidsPage() {
-  const { view, load, retryBlocked } = useAccountPage(fetchMyBids);
+  const { view, load, retryBlocked, sessionCheck, retryFirstPage } = useAccountPage(fetchMyBids, { watchSession: true });
+  const visibleStatus = sessionCheck ?? view.status;
 
   return (
     <main className="market">
@@ -39,23 +40,23 @@ export function MyBidsPage() {
       </header>
       <div className="market-content">
         <a className="market-back" href="/market">경매 목록으로</a>
-        {view.status === 'loading' && <p className="market-message" role="status">입찰 내역을 불러오는 중입니다.</p>}
-        {view.status === 'login-required' && (
+        {visibleStatus === 'loading' && <p className="market-message" role="status">입찰 내역을 불러오는 중입니다.</p>}
+        {visibleStatus === 'login-required' && (
           <div className="market-message">
             <p role="alert">입찰 내역을 보려면 로그인해 주세요.</p>
             <a className="market-back" href={loginHref(myBidsPath, '')}>로그인</a>
           </div>
         )}
-        {view.status === 'failed' && (
+        {visibleStatus === 'failed' && (
           <div className="market-message">
             <p role="alert">입찰 내역을 불러오지 못했습니다.</p>
-            <button type="button" disabled={retryBlocked} onClick={() => void load()}>다시 시도</button>
+            <button type="button" disabled={retryBlocked} onClick={retryFirstPage}>다시 시도</button>
           </div>
         )}
-        {view.status === 'ready' && (view.items.length > 0 ? <BidResults items={view.items} /> : (
+        {sessionCheck === null && view.status === 'ready' && (view.items.length > 0 ? <BidResults items={view.items} /> : (
           <p className="market-message" role="status">아직 접수된 입찰이 없습니다.</p>
         ))}
-        {view.status === 'ready' && view.nextCursor !== null && (
+        {sessionCheck === null && view.status === 'ready' && view.nextCursor !== null && (
           <div className="market-pagination">
             {view.more === 'invalid-cursor' ? (
               <>

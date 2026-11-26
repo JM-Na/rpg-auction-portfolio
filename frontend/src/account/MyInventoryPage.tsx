@@ -9,7 +9,9 @@ function fetchInventory(cursor: string | null, signal: AbortSignal) {
 }
 
 export function MyInventoryPage() {
-  const { view, load, retryBlocked, reload, expireSession } = useAccountPage(fetchInventory);
+  const { view, load, retryBlocked, sessionCheck, retryFirstPage, reload, expireSession } =
+    useAccountPage(fetchInventory, { watchSession: true });
+  const visibleStatus = sessionCheck ?? view.status;
 
   return (
     <main className="market">
@@ -24,22 +26,23 @@ export function MyInventoryPage() {
           <a className="market-back" href="/market">경매 목록으로</a>
           <a className="market-back" href={mySalesPath}>내 판매 경매</a>
         </nav>
-        {view.status === 'loading' && <p className="market-message" role="status">인벤토리를 불러오는 중입니다.</p>}
-        {view.status === 'login-required' && (
+        {visibleStatus === 'loading' && <p className="market-message" role="status">인벤토리를 불러오는 중입니다.</p>}
+        {visibleStatus === 'login-required' && (
           <div className="market-message">
             <p role="alert">인벤토리를 보려면 로그인해 주세요.</p>
             <a className="market-back" href={loginHref(inventoryPath)}>로그인</a>
           </div>
         )}
-        {view.status === 'failed' && (
+        {visibleStatus === 'failed' && (
           <div className="market-message">
             <p role="alert">인벤토리를 불러오지 못했습니다.</p>
-            <button type="button" disabled={retryBlocked} onClick={() => void load()}>다시 시도</button>
+            <button type="button" disabled={retryBlocked} onClick={retryFirstPage}>다시 시도</button>
           </div>
         )}
-        {view.status === 'ready' && <InventorySales key={view.memberId} memberId={view.memberId} items={view.items}
+        {view.status === 'ready' && <InventorySales key={view.memberId} memberId={view.memberId}
+          items={view.items} hidden={sessionCheck !== null}
           onRefresh={reload} onSessionExpired={expireSession} />}
-        {view.status === 'ready' && view.nextCursor !== null && (
+        {sessionCheck === null && view.status === 'ready' && view.nextCursor !== null && (
           <div className="market-pagination">
             {view.more === 'invalid-cursor' ? (
               <>

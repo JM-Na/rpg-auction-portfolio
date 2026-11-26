@@ -62,6 +62,96 @@ async function login(page, user) {
   await expect(page).toHaveURL(inventory);
 }
 
+test('탭에 돌아와 같은 회원이 확인되면 판매 등록 입력과 진행 중인 제출을 유지한다', async ({ page }) => {
+  let revalidate;
+  const finishSale = Promise.withResolvers();
+  const salePending = Promise.withResolvers();
+  await page.route('**/me/items', async route => {
+    await revalidate?.promise;
+    return list(route);
+  });
+  await page.route('**/auth/csrf', route => token(route));
+  await page.route(saleRequests, async route => {
+    salePending.resolve();
+    await finishSale.promise;
+    return receipt(route);
+  });
+  await page.goto(inventory);
+  const form = await openForm(page);
+  await fillForm(form, '650', '24');
+
+  async function returnToInventory() {
+    revalidate = Promise.withResolvers();
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await expect(form).toHaveCount(0);
+    await expect(page.getByRole('listitem')).toHaveCount(0);
+  }
+
+  try {
+    await returnToInventory();
+    revalidate.resolve();
+    await expect(form.getByLabel('시작가 (Gold)')).toHaveValue('650');
+    await expect(form.getByLabel('경매 기간')).toHaveValue('24');
+
+    await register(form).click();
+    await salePending.promise;
+    await returnToInventory();
+    finishSale.resolve();
+    revalidate.resolve();
+    await expect(form.getByRole('status')).toHaveText('경매 등록 완료');
+    expect(await pending(page)).toEqual([]);
+  } finally {
+    finishSale.resolve();
+    revalidate?.resolve();
+  }
+});
+
+for (const [session, memberId] of [['같은 회원', '7'], ['다른 회원', '8'], ['로그아웃', undefined]]) {
+  test(`탭 복귀 조회가 503이면 대기 후 재확인한다 · ${session}`, async ({ page }) => {
+    let requests = 0;
+    const otherItem = { ...available, itemId: '2', itemName: '다른 회원의 방패' };
+    await page.clock.install({ time: new Date('2026-11-25T04:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-11-25T04:01:00Z'));
+    await page.route('**/me/items', route => {
+      requests += 1;
+      if (requests === 1) return list(route);
+      if (requests === 2) return route.fulfill({ status: 503, headers: { 'Retry-After': '1' },
+        json: { code: 'INVENTORY_QUERY_PROCESSING_TIMEOUT' } });
+      if (!memberId) return route.fulfill({ status: 401, json: { code: 'AUTH_REQUIRED' } });
+      return list(route, [memberId === '7' ? available : otherItem], memberId);
+    });
+    await page.goto(inventory);
+    const form = await openForm(page);
+    await fillForm(form, '650', '24');
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    const retry = page.getByRole('button', { name: '다시 시도' });
+    await expect(retry).toBeDisabled();
+    await expect(form).toHaveCount(0);
+    await expect(page.getByRole('listitem')).toHaveCount(0);
+    await page.clock.runFor(999);
+    await expect(retry).toBeDisabled();
+    expect(requests).toBe(2);
+    await page.clock.runFor(1);
+    await retry.click();
+
+    if (memberId === '7') {
+      await expect(form.getByLabel('시작가 (Gold)')).toHaveValue('650');
+      await expect(form.getByLabel('경매 기간')).toHaveValue('24');
+    } else {
+      if (memberId === '8') await expect(page.getByRole('listitem')).toContainText(otherItem.itemName);
+      else await expect(page.getByRole('alert')).toHaveText('인벤토리를 보려면 로그인해 주세요.');
+      await expect(form).toHaveCount(0);
+    }
+    expect(requests).toBe(3);
+  });
+}
+
 test('시작가 경계와 기간 직접 선택을 검증하고 중복 제출 없이 성공 안내에서 상세로 이동한다', async ({ page }) => {
   const sent = [];
   const release = Promise.withResolvers();
