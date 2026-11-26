@@ -419,9 +419,10 @@ test('제출 직전 마감 조회가 실패하면 모달에서 재조회하고 �
   expect(state.posts).toHaveLength(1);
 });
 
-test('명시적 로그아웃은 같은 탭의 미확정 입찰과 판매 등록 요청을 삭제한다', async ({ page }) => {
+test('명시적 로그아웃은 같은 탭의 미확정 입찰·등록·취소 요청을 삭제한다', async ({ page }) => {
   await setup(page);
   const registrationKey = 'rpg-auction:pending-registration:7:9';
+  const cancellationKeys = ['rpg-auction:pending-cancellation:7:9', 'rpg-auction:pending-cancellation:8:10'];
   await page.addInitScript(({ key, bid }) => {
     sessionStorage.setItem(key, JSON.stringify(bid));
     sessionStorage.setItem('unrelated', 'saved');
@@ -430,10 +431,15 @@ test('명시적 로그아웃은 같은 탭의 미확정 입찰과 판매 등록 
   await page.evaluate(({ key, id }) => sessionStorage.setItem(key, JSON.stringify({ memberId: '7', retryAt: 0,
     request: { itemId: '9', startingBidGold: 350, durationHours: 12, requestId: id } })),
   { key: registrationKey, id: requestId });
+  await page.evaluate(keys => {
+    sessionStorage.setItem(keys[0], JSON.stringify({ memberId: '7', auctionId: '9', retryAt: 0 }));
+    sessionStorage.setItem(keys[1], JSON.stringify({ memberId: '8', auctionId: '10', retryAt: 0 }));
+  }, cancellationKeys);
   await expect(button(page, '미확정 입찰 확인')).toBeVisible();
   await button(page, '로그아웃').click();
   await expect(page.getByRole('link', { name: '로그인', exact: true })).toBeVisible();
   expect(await savedBid(page)).toBeNull();
   expect(await page.evaluate(key => sessionStorage.getItem(key), registrationKey)).toBeNull();
+  expect(await page.evaluate(keys => keys.map(key => sessionStorage.getItem(key)), cancellationKeys)).toEqual([null, null]);
   expect(await page.evaluate(() => sessionStorage.getItem('unrelated'))).toBe('saved');
 });

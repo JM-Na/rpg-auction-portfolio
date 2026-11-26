@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 const salesPath = '/account/auctions';
 const salesApi = /\/me\/auctions(?:\?|$)/;
 const auctionId = '9223372036854775807';
+const storageKey = `rpg-auction:pending-cancellation:10:${auctionId}`;
 const cancelPath = `**/auctions/${auctionId}/cancel`;
 const cancelledAt = '2026-11-25T00:04:00Z';
 const waiting = {
@@ -16,7 +17,11 @@ function sendSales(route, items) {
 }
 
 function sendSession(route, memberId = '10') {
-  return route.fulfill({ json: { headerName: 'X-CSRF-TOKEN', token: 'seller-token', memberId } });
+  return route.fulfill({ json: { headerName: 'X-CSRF-TOKEN', token: 'seller-token', memberId: memberId ?? undefined } });
+}
+
+function storedCancellation(page) {
+  return page.evaluate(key => sessionStorage.getItem(key), storageKey);
 }
 
 async function openCancellation(page) {
@@ -61,10 +66,12 @@ test('입찰 전 경매를 확인한 뒤 한 번만 취소하고 목록과 인�
   await expect(dialog.getByRole('button', { name: '취소 중' })).toBeDisabled();
   await expect(dialog.getByRole('button', { name: '닫기' })).toBeDisabled();
   await expect.poll(() => calls).toBe(1);
+  expect(JSON.parse(await storedCancellation(page))).toEqual({ memberId: '10', auctionId, retryAt: 0 });
   finish();
   await expect(page.getByText('판매 경매를 취소했습니다.')).toBeVisible();
   await expect(page.getByRole('list', { name: '판매 경매' }).getByText('취소', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '판매 취소' })).toHaveCount(0);
+  expect(await storedCancellation(page)).toBeNull();
   await page.getByRole('link', { name: '내 인벤토리' }).click();
   await expect(page.getByRole('button', { name: '판매 등록' })).toBeVisible();
 });
@@ -84,19 +91,25 @@ test('확인하는 사이 유예 시간이 끝났으면 서버 사유를 표시�
   await expect(page.getByRole('alert')).toHaveText('취소 유예 시간이 끝났습니다.');
   await expect(page.getByRole('list', { name: '판매 경매' }).getByText('입찰 진행 중')).toBeVisible();
   await expect(page.getByRole('button', { name: '판매 취소' })).toHaveCount(0);
+  expect(await storedCancellation(page)).toBeNull();
 });
 
-test('일시 오류 뒤 확인창을 다시 열어도 대기 시간을 지키고 같은 경매에서 취소 결과를 확인한다', async ({ page }) => {
+test('확인창을 다시 열거나 새로고침·재로그인한 뒤에도 Retry-After를 지킨다', async ({ page }) => {
+  let memberId = '10';
   let calls = 0;
   await page.clock.install();
-  await page.route('**/auth/csrf', route => sendSession(route));
+  await page.route('**/auth/csrf', route => sendSession(route, memberId));
+  await page.route('**/auth/login', route => {
+    memberId = '10';
+    return route.fulfill({ json: { memberId, displayName: '판매자' } });
+  });
   await page.route(salesApi, route => sendSales(route, calls > 1
     ? [{ ...waiting, phase: 'CANCELLED', finalizedAt: cancelledAt }] : [waiting]));
   await page.route(cancelPath, route => {
     calls += 1;
     expect(route.request().postData()).toBeNull();
     return calls === 1
-      ? route.fulfill({ status: 503, headers: { 'Retry-After': '5' }, json: { code: 'AUCTION_CANCEL_PROCESSING_TIMEOUT' } })
+      ? route.fulfill({ status: 503, headers: { 'Retry-After': '60' }, json: { code: 'AUCTION_CANCEL_PROCESSING_TIMEOUT' } })
       : route.fulfill({ json: { auctionId, status: 'CANCELLED', cancelledAt } });
   });
   await page.goto(salesPath);
@@ -104,15 +117,76 @@ test('일시 오류 뒤 확인창을 다시 열어도 대기 시간을 지키고
   await confirm(dialog).click();
   await expect(dialog.getByRole('alert')).toContainText('취소 결과를 확인하지 못했습니다.');
   await expect(confirm(dialog)).toBeDisabled();
+  const saved = await storedCancellation(page);
+  const { retryAt } = JSON.parse(saved);
+  expect(retryAt).toBeGreaterThan(await page.evaluate(() => Date.now()));
   await dialog.getByRole('button', { name: '닫기' }).click();
-  await page.getByRole('button', { name: `${waiting.itemName} 취소 결과 다시 확인` }).click();
-  const retry = page.getByRole('dialog', { name: '판매 취소 결과 확인' }).getByRole('button', { name: '다시 확인' });
+  const recover = page.getByRole('button', { name: `${waiting.itemName} 취소 결과 다시 확인` });
+  await recover.click();
+  const recoveryDialog = page.getByRole('dialog', { name: '판매 취소 결과 확인' });
+  const retry = recoveryDialog.getByRole('button', { name: '다시 확인' });
+  await expect(retry).toBeDisabled();
+  await page.reload();
+  expect(await storedCancellation(page)).toBe(saved);
+  await recover.click();
+  await expect(retry).toBeDisabled();
+
+  memberId = null;
+  await page.reload();
+  await page.getByRole('link', { name: '로그인', exact: true }).click();
+  await page.getByLabel('로그인 ID').fill('seller');
+  await page.getByLabel('비밀번호').fill('seller-password');
+  await page.getByRole('button', { name: '로그인', exact: true }).click();
+  await expect(page).toHaveURL(salesPath);
+  expect(await storedCancellation(page)).toBe(saved);
+  await recover.click();
   await expect(retry).toBeDisabled();
   expect(calls).toBe(1);
-  await page.clock.fastForward(5_000);
+  await page.clock.fastForward(60_000);
+  await expect(retry).toBeEnabled();
+  expect(calls).toBe(1);
   await retry.click();
   await expect(page.getByText('판매 경매를 취소했습니다.')).toBeVisible();
+  expect(await storedCancellation(page)).toBeNull();
   expect(calls).toBe(2);
+});
+
+test('첫 취소 제출의 CSRF 발급이 지연되면 확인창을 다시 열어도 Retry-After를 지킨다', async ({ page }) => {
+  let limitNextCsrf = false;
+  let csrfCalls = 0;
+  let cancelPosts = 0;
+  await page.clock.install();
+  await page.route('**/auth/csrf', route => {
+    csrfCalls++;
+    if (limitNextCsrf) {
+      limitNextCsrf = false;
+      return route.fulfill({ status: 503, headers: { 'Retry-After': '5' }, json: { code: 'AUTH_CSRF_SESSION_CAPACITY' } });
+    }
+    return sendSession(route);
+  });
+  await page.route(salesApi, route => sendSales(route, cancelPosts === 0 ? [waiting]
+    : [{ ...waiting, phase: 'CANCELLED', finalizedAt: cancelledAt }]));
+  await page.route(cancelPath, route => {
+    cancelPosts++;
+    return route.fulfill({ json: { auctionId, status: 'CANCELLED', cancelledAt } });
+  });
+
+  await page.goto(salesPath);
+  const dialog = await openCancellation(page);
+  limitNextCsrf = true;
+  await confirm(dialog).click();
+  await expect(dialog.getByRole('alert')).toHaveText('취소 요청을 준비하지 못했습니다. 다시 시도해 주세요.');
+  const callsAfterLimit = csrfCalls;
+  expect(await storedCancellation(page)).toBeNull();
+  await dialog.getByRole('button', { name: '닫기' }).click();
+  await openCancellation(page);
+  await expect(confirm(dialog)).toBeDisabled({ timeout: 1_000 });
+  expect(csrfCalls).toBe(callsAfterLimit);
+  expect(cancelPosts).toBe(0);
+  await page.clock.fastForward(5_000);
+  await confirm(dialog).click();
+  await expect(page.getByText('판매 경매를 취소했습니다.')).toBeVisible();
+  expect(cancelPosts).toBe(1);
 });
 
 test('취소 응답을 잃고 확인창을 닫아도 대기 목록에서 빠진 경매의 취소 결과를 확인한다', async ({ page }) => {
@@ -131,12 +205,13 @@ test('취소 응답을 잃고 확인창을 닫아도 대기 목록에서 빠진 
   await expect(page.getByText('이 단계의 판매 경매가 없습니다.')).toBeVisible();
   await expect(page.getByRole('button', { name: '판매 취소', exact: true })).toHaveCount(0);
 
-  const recover = page.getByRole('button', { name: `${waiting.itemName} 취소 결과 다시 확인` });
+  const recover = page.getByRole('button', { name: `경매 #${auctionId} 취소 결과 다시 확인` });
   await recover.click();
   const recoveryDialog = page.getByRole('dialog', { name: '판매 취소 결과 확인' });
   await recoveryDialog.getByRole('button', { name: '다시 확인' }).click();
   await expect(page.getByText('판매 경매를 취소했습니다.')).toBeVisible();
   await expect(recover).toHaveCount(0);
+  expect(await storedCancellation(page)).toBeNull();
   expect(calls).toBe(2);
 });
 
@@ -157,6 +232,7 @@ test('확인창을 연 뒤 계정이 바뀌면 이전 판매 경매를 취소하
   await expect(page.getByRole('alert')).toContainText('로그인한 계정이 바뀌었습니다.');
   await expect(page.getByText('아직 등록한 경매가 없습니다.')).toBeVisible();
   expect(calls).toBe(0);
+  expect(await storedCancellation(page)).toBeNull();
 });
 
 test('취소 요청에서 세션이 만료되면 기존 목록을 비우고 같은 필터로 로그인할 수 있다', async ({ page }) => {
@@ -169,4 +245,36 @@ test('취소 요청에서 세션이 만료되면 기존 목록을 비우고 같�
   await expect(page.getByRole('list', { name: '판매 경매' })).toHaveCount(0);
   const login = await page.getByRole('link', { name: '로그인', exact: true }).getAttribute('href');
   expect(new URL(login, page.url()).searchParams.get('returnTo')).toBe(salesPath + '?phase=WAITING');
+  expect(JSON.parse(await storedCancellation(page))).toEqual({ memberId: '10', auctionId, retryAt: 0 });
+});
+
+test('복구 제출 중 CSRF 오류는 기록을 유지하고 확정 거절은 해당 기록만 삭제한다', async ({ page }) => {
+  const siblingKey = 'rpg-auction:pending-cancellation:10:2';
+  let calls = 0;
+  await page.route('**/auth/csrf', route => sendSession(route));
+  await page.route(salesApi, route => sendSales(route, [{ ...waiting, phase: 'BIDDING' }]));
+  await page.route(cancelPath, route => {
+    calls += 1;
+    return calls === 1
+      ? route.fulfill({ status: 403, json: { code: 'AUTH_CSRF_INVALID' } })
+      : route.fulfill({ status: 409, json: { code: 'AUCTION_CANCEL_WINDOW_EXPIRED' } });
+  });
+  await page.goto(salesPath);
+  const saved = JSON.stringify({ memberId: '10', auctionId, retryAt: 0 });
+  await page.evaluate(({ key, saved, sibling }) => {
+    sessionStorage.setItem(key, saved);
+    sessionStorage.setItem(sibling, JSON.stringify({ memberId: '10', auctionId: '2', retryAt: 0 }));
+  }, { key: storageKey, saved, sibling: siblingKey });
+  await page.reload();
+  const recover = page.getByRole('button', { name: `${waiting.itemName} 취소 결과 다시 확인` });
+  await recover.click();
+  const dialog = page.getByRole('dialog', { name: '판매 취소 결과 확인' });
+  const retry = dialog.getByRole('button', { name: '다시 확인' });
+  await retry.click();
+  await expect(dialog.getByRole('alert')).toContainText('보안 토큰을 확인하지 못했습니다.');
+  expect(await storedCancellation(page)).toBe(saved);
+  await retry.click();
+  await expect(page.getByRole('alert')).toHaveText('취소 유예 시간이 끝났습니다.');
+  expect(await storedCancellation(page)).toBeNull();
+  expect(await page.evaluate(key => sessionStorage.getItem(key), siblingKey)).not.toBeNull();
 });

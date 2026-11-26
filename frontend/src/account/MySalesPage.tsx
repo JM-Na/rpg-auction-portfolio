@@ -5,6 +5,7 @@ import { goldFormat, timeFormat } from '../market/auctionPresentation';
 import { phases, type AuctionDetail } from '../market/auctionQuery';
 import { inventoryPath, loginHref, mySalesPath, readMySalesPhase } from '../market/marketRoutes';
 import { fetchMySales } from './mySalesQuery';
+import { clearPendingCancellation, readPendingCancellations, type PendingCancellation } from './pendingCancellation';
 import { SaleCancellationDialog, type CancellationNotice, type CancellationTarget } from './SaleCancellationDialog';
 import { useAccountPage } from './useAccountPage';
 import '../market/market.css';
@@ -19,7 +20,7 @@ function saleTiming(auction: AuctionDetail) {
 
 function SaleResults({ items, unconfirmed, onCancel }: {
   items: AuctionDetail[];
-  unconfirmed: CancellationTarget[];
+  unconfirmed: PendingCancellation[];
   onCancel: (auction: AuctionDetail) => void;
 }) {
   return (
@@ -55,13 +56,18 @@ export function MySalesPage() {
   const [phase] = useState(() => readMySalesPhase(window.location.search));
   const [target, setTarget] = useState<CancellationTarget | null>(null);
   const [cancellationNotice, setCancellationNotice] = useState<CancellationNotice | null>(null);
-  const [unconfirmed, setUnconfirmed] = useState<CancellationTarget[]>([]);
-  const cancellationDelays = useRef(new Map<string, number>());
+  // 취소 POST 전 CSRF 대기는 판매 화면에서 확인창을 다시 열어도 유지한다.
+  const csrfRetryDeadlines = useRef(new Map<string, number>());
   const readPage = useCallback((cursor: string | null, signal: AbortSignal, memberId?: string) =>
     fetchMySales(phase, cursor, signal, memberId), [phase]);
   const { view, load, reload, expireSession, retryBlocked } = useAccountPage(readPage);
   const login = loginHref(mySalesPath, phase === undefined ? '' : `?${new URLSearchParams({ phase })}`);
-  const visibleUnconfirmed = view.status === 'ready' ? unconfirmed.filter(sale => sale.memberId === view.memberId) : [];
+  // 판매 목록 조회를 마친 회원의 복구 기록만 읽는다.
+  const unconfirmed = view.status === 'ready' ? readPendingCancellations(view.memberId).map(record => ({
+    ...record,
+    label: view.items.find(sale => sale.auctionId === record.auctionId)?.itemName ?? '경매 #' + record.auctionId,
+    recovering: true,
+  })) : [];
 
   useEffect(() => {
     function revalidateOnFocus() {
@@ -71,8 +77,7 @@ export function MySalesPage() {
     const unsubscribe = subscribeToSessionChanges(change => {
       setTarget(null);
       setCancellationNotice(null);
-      setUnconfirmed([]);
-      cancellationDelays.current.clear();
+      csrfRetryDeadlines.current.clear();
       if (change === 'logout') expireSession();
       else reload();
     });
@@ -94,8 +99,7 @@ export function MySalesPage() {
 
   function sessionChanged(expired: boolean) {
     setTarget(null);
-    setUnconfirmed([]);
-    cancellationDelays.current.clear();
+    csrfRetryDeadlines.current.clear();
     if (expired) {
       setCancellationNotice(null);
       expireSession();
@@ -131,10 +135,10 @@ export function MySalesPage() {
         {cancellationNotice && <p className="market-message" role={cancellationNotice.role}>
           {cancellationNotice.message}
         </p>}
-        {visibleUnconfirmed.map(sale => (
+        {unconfirmed.map(sale => (
           <div className="market-message" key={sale.auctionId}>
-            <p role="status">{sale.itemName}의 취소 결과를 확인하지 못했습니다.</p>
-            <button type="button" aria-label={`${sale.itemName} 취소 결과 다시 확인`} onClick={() => {
+            <p role="status">{sale.label}의 취소 결과를 확인하지 못했습니다.</p>
+            <button type="button" aria-label={`${sale.label} 취소 결과 다시 확인`} onClick={() => {
               setCancellationNotice(null);
               setTarget(sale);
             }}>취소 결과 다시 확인</button>
@@ -154,9 +158,10 @@ export function MySalesPage() {
           </div>
         )}
         {view.status === 'ready' && (view.items.length > 0 ? (
-          <SaleResults items={view.items} unconfirmed={visibleUnconfirmed} onCancel={({ auctionId, itemName }) => {
+          <SaleResults items={view.items} unconfirmed={unconfirmed} onCancel={({ auctionId, itemName }) => {
             setCancellationNotice(null);
-            setTarget({ auctionId, itemName, memberId: view.memberId });
+            setTarget({ auctionId, label: itemName, memberId: view.memberId,
+              retryAt: csrfRetryDeadlines.current.get(auctionId) ?? 0, recovering: false });
           }} />
         ) : (
           <p className="market-message" role="status">
@@ -183,22 +188,21 @@ export function MySalesPage() {
         )}
         {target && (view.status === 'loading' || (view.status === 'ready' && view.memberId === target.memberId)) && (
           <SaleCancellationDialog key={target.auctionId} target={target}
-            recovering={unconfirmed.includes(target)}
-            retryUntil={cancellationDelays.current.get(target.auctionId) ?? 0}
-            onRetryDelay={deadline => cancellationDelays.current.set(target.auctionId, deadline)}
+            onCsrfRetryDelay={deadline => csrfRetryDeadlines.current.set(target.auctionId, deadline)}
             onFinish={notice => {
-              cancellationDelays.current.delete(target.auctionId);
-              setUnconfirmed(previous => previous.filter(sale => sale.auctionId !== target.auctionId));
+              csrfRetryDeadlines.current.delete(target.auctionId);
               setTarget(null);
-              setCancellationNotice(notice);
+              try {
+                clearPendingCancellation(target);
+                setCancellationNotice(notice);
+              } catch {
+                setCancellationNotice({ role: 'alert', message: notice.message + ' 저장된 취소 기록을 지우지 못했습니다.' });
+              }
               reload();
             }}
             onDismiss={refresh => {
               setTarget(null);
-              if (refresh) {
-                if (!unconfirmed.includes(target)) setUnconfirmed(previous => [...previous, target]);
-                reload({ respectRetryAfter: true });
-              }
+              if (refresh) reload({ respectRetryAfter: true });
             }}
             onSessionChange={sessionChanged} />
         )}

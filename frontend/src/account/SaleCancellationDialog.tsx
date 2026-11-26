@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AuthRequestError, fetchCsrf, requireSuccess, type Csrf } from '../auth/authApi';
+import { savePendingCancellation, type PendingCancellation } from './pendingCancellation';
 
-export type CancellationTarget = { auctionId: string; itemName: string; memberId: string };
+export type CancellationTarget = PendingCancellation & { label: string; recovering: boolean };
 export type CancellationNotice = { role: 'status' | 'alert'; message: string };
 
 type Props = {
   target: CancellationTarget;
-  recovering: boolean;
-  retryUntil: number;
-  onRetryDelay: (deadline: number) => void;
+  onCsrfRetryDelay: (deadline: number) => void;
   onFinish: (notice: CancellationNotice) => void;
   onDismiss: (refresh: boolean) => void;
   onSessionChange: (expired: boolean) => void;
@@ -39,10 +38,11 @@ function showDialog(dialog: HTMLDialogElement | null) {
   if (dialog && !dialog.open) dialog.showModal();
 }
 
-export function SaleCancellationDialog({ target, recovering, retryUntil, onRetryDelay, onFinish, onDismiss, onSessionChange }: Props) {
+export function SaleCancellationDialog({ target, onCsrfRetryDelay, onFinish, onDismiss, onSessionChange }: Props) {
+  const { memberId, auctionId, label, recovering, retryAt } = target;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const [deadline, setDeadline] = useState(() => retryUntil > Date.now() ? retryUntil : 0);
+  const [deadline, setDeadline] = useState(() => retryAt > Date.now() ? retryAt : 0);
   const pending = useRef<AbortController | null>(null);
   const unconfirmed = useRef(recovering);
 
@@ -50,7 +50,13 @@ export function SaleCancellationDialog({ target, recovering, retryUntil, onRetry
 
   useEffect(() => {
     if (deadline === 0) return;
-    const timer = window.setTimeout(() => setDeadline(0), Math.max(0, deadline - Date.now()));
+    let timer: number;
+    function waitUntilDeadline() {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) setDeadline(0);
+      else timer = window.setTimeout(waitUntilDeadline, Math.min(remaining, 2_147_483_647));
+    }
+    waitUntilDeadline();
     return () => window.clearTimeout(timer);
   }, [deadline]);
 
@@ -65,17 +71,24 @@ export function SaleCancellationDialog({ target, recovering, retryUntil, onRetry
     pending.current = controller;
     setBusy(true);
     setNotice('');
-    const previousResultUnconfirmed = unconfirmed.current;
+    let submitted = false;
     try {
       const csrf = await fetchCsrf(controller.signal);
       if (controller.signal.aborted) return;
-      if (csrf.memberId !== target.memberId) {
+      if (csrf.memberId !== memberId) {
         onSessionChange(csrf.memberId === undefined);
         return;
       }
 
+      try {
+        savePendingCancellation({ memberId, auctionId, retryAt: deadline });
+      } catch {
+        setNotice('브라우저에 취소 요청을 저장하지 못했습니다. 다시 시도해 주세요.');
+        return;
+      }
       unconfirmed.current = true;
-      await postCancellation(target.auctionId, csrf, controller.signal);
+      submitted = true;
+      await postCancellation(auctionId, csrf, controller.signal);
       if (!controller.signal.aborted) onFinish({ role: 'status', message: '판매 경매를 취소했습니다.' });
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -84,17 +97,25 @@ export function SaleCancellationDialog({ target, recovering, retryUntil, onRetry
           onSessionChange(true);
           return;
         }
-        if (error.code && Object.hasOwn(rejections, error.code)) {
+        if (submitted && error.code && Object.hasOwn(rejections, error.code)) {
           onFinish({ role: 'alert', message: rejections[error.code as keyof typeof rejections] });
           return;
         }
         if (error.retrySeconds > 0) {
-          const nextAttempt = Date.now() + error.retrySeconds * 1_000;
+          const nextAttempt = Math.min(Date.now() + error.retrySeconds * 1_000, Number.MAX_SAFE_INTEGER);
           setDeadline(nextAttempt);
-          onRetryDelay(nextAttempt);
+          if (unconfirmed.current) {
+            try {
+              savePendingCancellation({ memberId, auctionId, retryAt: nextAttempt });
+            } catch {
+              setNotice('브라우저에 취소 재시도 시각을 저장하지 못했습니다.');
+              return;
+            }
+          } else {
+            onCsrfRetryDelay(nextAttempt);
+          }
         }
         if (error.code === 'AUTH_CSRF_INVALID') {
-          unconfirmed.current = previousResultUnconfirmed;
           setNotice('보안 토큰을 확인하지 못했습니다. 다시 시도해 주세요.');
           return;
         }
@@ -111,7 +132,7 @@ export function SaleCancellationDialog({ target, recovering, retryUntil, onRetry
     <dialog className="market-action-dialog" aria-labelledby="sale-cancellation-heading" ref={showDialog}
       onCancel={event => { event.preventDefault(); dismiss(); }}>
       <h2 id="sale-cancellation-heading">{recovering ? '판매 취소 결과 확인' : '판매 취소 확인'}</h2>
-      <p><strong>{target.itemName}</strong>{recovering ? '에 보낸 취소 요청을 다시 보낼까요?' : '의 판매 등록을 취소할까요?'}
+      <p><strong>{label}</strong>{recovering ? '에 보낸 취소 요청을 다시 보낼까요?' : '의 판매 등록을 취소할까요?'}
         {' '}취소가 완료되면 보관 중인 아이템은 인벤토리로 돌아갑니다.</p>
       <form onSubmit={submit}>
         {notice && <p role="alert">{notice}</p>}

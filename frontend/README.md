@@ -66,6 +66,8 @@ Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chro
 
 판매 취소 응답 유실은 실제 서버가 `200`을 반환한 뒤 재현한다. 판매 목록의 **취소 결과 다시 확인**에서 같은 경매 ID로 재요청해 `200`과 최초 `cancelledAt`을 확인한다. 경매는 `CANCELLED`로 유지되고 같은 아이템이 인벤토리에 판매 가능 상태로 한 건만 남는지 대조한다. [판매 취소 재시도 스모크 #92](https://github.com/JM-Na/rpg-auction/issues/92)
 
+세션 만료 후 판매 취소 복구는 실제 취소 응답을 유실시킨 뒤 서버 세션을 무효화한다. 같은 탭에 저장한 요청이 보존되고 다른 회원에게는 표시되거나 전송되지 않는지 확인한다. 원래 판매자로 재로그인해 직접 재시도하면 최초 `200`·`cancelledAt`, 경매의 `CANCELLED` 상태, 판매자 인벤토리의 동일 아이템 한 건이 유지되는지 대조하고 복구 키의 삭제를 확인한다. [세션 만료 후 판매 취소 복구 스모크 #98](https://github.com/JM-Na/rpg-auction/issues/98)
+
 성공하거나 오류가 나면 스모크가 시작한 브라우저, 개발 서버, Spring과 임시 컨테이너를 정리한다. 실행 ID와 실패한 단계를 콘솔에서 확인할 수 있다. 이 명령은 기존 `check`와 별도로 실행한다. [이슈 #72](https://github.com/JM-Na/rpg-auction/issues/72)
 
 GitHub Actions의 `Browser bid smoke`도 같은 명령을 실행한다. `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 경매 등록·입찰·정산·취소·판매 목록 조회 등 시나리오에 관련된 백엔드 실행 경로가 바뀌면 적용한다. [워크플로와 적용 경로](../.github/workflows/web-smoke.yml)

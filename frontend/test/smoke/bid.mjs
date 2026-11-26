@@ -329,6 +329,9 @@ async function verifyCancellation(page, sellerId, environment) {
   assert.equal(rejection.code, 'AUCTION_CANCEL_WINDOW_EXPIRED');
   await expect(pending.dialog).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveText('취소 유예 시간이 끝났습니다.');
+  const storageKey = `rpg-auction:pending-cancellation:${sellerId}:${nextAuction.auctionId}`;
+  assert.equal(await page.evaluate(key => globalThis.sessionStorage.getItem(key), storageKey), null,
+    '확정 거절 뒤 삭제된 미확정 취소 키');
   await expect(pending.row.getByText('입찰 진행 중', { exact: true })).toBeVisible();
   await expect(pending.row.getByRole('button', { name: '판매 취소', exact: true })).toHaveCount(0);
 
@@ -781,14 +784,10 @@ async function assertCancelledAuction(page, auctionId, cancelledAt) {
   assert.equal(detail.finalizedAt, cancelledAt, '서버에 저장된 최초 취소 시각');
 }
 
-async function verifyCancellationReplay(browser, environment) {
-  const context = await browser.newContext({ baseURL: environment.baseURL });
-  const page = await context.newPage();
-  page.setDefaultTimeout(timeout);
-  const seller = await signUp(page, 'smoke_cancel_replay_seller', '취소 응답 유실 판매자');
+async function submitCancellationAndLoseResponse(page, seller) {
   await loginSeller(page, seller);
   const auction = await registerAuction(page, seller.memberId);
-  const { auctionId, itemId, itemName } = auction;
+  const { auctionId, itemId } = auction;
   const { row, dialog } = await openCancellation(page, auction);
   const path = `/auctions/${auctionId}/cancel`;
 
@@ -799,13 +798,20 @@ async function verifyCancellationReplay(browser, environment) {
   assert.equal(first.receipt.status, 'CANCELLED');
   assert.ok(Number.isFinite(Date.parse(cancelledAt)), '최초 취소 확정 시각');
   await expect(dialog.getByRole('alert')).toContainText('취소 결과를 확인하지 못했습니다.');
+  const storageKey = `rpg-auction:pending-cancellation:${seller.memberId}:${auctionId}`;
+  const pending = { memberId: seller.memberId, auctionId, retryAt: 0 };
+  assert.deepEqual(await readStoredRequest(page, storageKey), pending, '응답 유실 후 보존된 취소 요청');
   await assertCancelledAuction(page, auctionId, cancelledAt);
   const items = await readInventory(page, seller.memberId);
   assert.deepEqual(items.map(({ itemId, status, holdingAuctionId }) => ({ itemId, status, holdingAuctionId })),
     [{ itemId, status: 'AVAILABLE', holdingAuctionId: null }], '재시도 전 반환된 같은 아이템 한 건');
   console.log(`응답 유실 전 실제 200 취소 및 재시도 전 경매 #${auctionId} 취소·아이템 반환 확인`);
+  return { auction, row, dialog, path, first, storageKey, pending };
+}
 
-  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+async function verifyRecoveredCancellation(page, { auction, row, path, first, storageKey }) {
+  const { auctionId, itemName } = auction;
+  const { cancelledAt } = first.receipt;
   const recover = page.getByRole('button', { name: `${itemName} 취소 결과 다시 확인`, exact: true });
   await recover.click();
   const recoveryDialog = page.getByRole('dialog', { name: '판매 취소 결과 확인' });
@@ -822,6 +828,8 @@ async function verifyCancellationReplay(browser, environment) {
   await expect(row.getByText('취소', { exact: true })).toBeVisible();
   await expect(row.locator('time').last()).toHaveAttribute('datetime', cancelledAt);
   await expect(recover).toHaveCount(0);
+  assert.equal(await page.evaluate(key => globalThis.sessionStorage.getItem(key), storageKey), null,
+    '취소 결과 확인 뒤 삭제된 미확정 취소 키');
   await assertCancelledAuction(page, auctionId, cancelledAt);
 
   const returned = await openSingleItemInventory(page, auction);
@@ -829,6 +837,62 @@ async function verifyCancellationReplay(browser, environment) {
   assert.equal(returned.item.holdingAuctionId, null);
   await expect(returned.row.getByText('판매 가능', { exact: true })).toBeVisible();
   console.log(`경매 #${auctionId}의 기존 200·cancelledAt 재사용 및 같은 아이템 한 건 확인`);
+}
+
+async function verifyCancellationReplay(browser, environment) {
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(timeout);
+    const seller = await signUp(page, 'smoke_cancel_replay_seller', '취소 응답 유실 판매자');
+    const lost = await submitCancellationAndLoseResponse(page, seller);
+    await lost.dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    await verifyRecoveredCancellation(page, lost);
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyCancellationSessionRecovery(browser, environment) {
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(timeout);
+    const seller = await signUp(page, 'smoke_cancel_session_seller', '취소 복구 판매자');
+    const other = await signUp(page, 'smoke_cancel_session_other', '다른 회원');
+    assert.notEqual(other.memberId, seller.memberId);
+    const lost = await submitCancellationAndLoseResponse(page, seller);
+    const { auction, storageKey, pending } = lost;
+    const salesPath = new URL(page.url()).pathname;
+
+    let cancellationPosts = 0;
+    page.on('request', outgoing => {
+      if (outgoing.method() === 'POST' && /^\/auctions\/[^/]+\/cancel$/.test(new URL(outgoing.url()).pathname)) {
+        cancellationPosts++;
+      }
+    });
+    await invalidateSession(page, seller.memberId, '/me/auctions');
+    assert.deepEqual(await readStoredRequest(page, storageKey), pending, '세션 만료 후 보존된 취소 요청');
+    await loginFrom(page, other, salesPath);
+    await expect(page.getByText('아직 등록한 경매가 없습니다.', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '취소 결과 다시 확인' })).toHaveCount(0);
+    await expect(page.getByText('취소 결과를 확인하지 못했습니다.', { exact: false })).toHaveCount(0);
+    assert.equal(cancellationPosts, 0, '다른 회원 세션의 취소 POST');
+    assert.deepEqual(await readStoredRequest(page, storageKey), pending, '계정 불일치 후 보존된 취소 요청');
+    console.log('다른 회원에게 원래 취소 요청이 표시·전송되지 않음을 확인');
+
+    await invalidateSession(page, other.memberId, '/me/auctions');
+    await loginFrom(page, seller, salesPath);
+    const csrf = await requestJson(page.request, 'GET', '/auth/csrf', 200);
+    assert.equal(csrf.memberId, pending.memberId, '재로그인한 판매자의 CSRF 회원');
+    await expect(page.getByRole('button', { name: `${auction.itemName} 취소 결과 다시 확인`, exact: true })).toBeVisible();
+    assert.equal(cancellationPosts, 0, '재로그인 후 자동 취소 POST');
+    await verifyRecoveredCancellation(page, lost);
+    assert.equal(cancellationPosts, 1, '사용자 재제출로 전송된 취소 POST 한 건');
+    console.log(`같은 판매자 재로그인 후 경매 #${auction.auctionId}의 최초 취소 시각과 같은 아이템 반환 확인`);
+  } finally {
+    await context.close();
+  }
 }
 
 function reportFailure(error, interrupted) {
@@ -921,6 +985,9 @@ try {
 
   console.log('판매 취소 응답 유실과 같은 경매 취소 결과 확인');
   await verifyCancellationReplay(browser, environment);
+
+  console.log('판매 취소 응답 유실과 세션 만료 후 같은 판매자의 결과 복구 검증');
+  await verifyCancellationSessionRecovery(browser, environment);
 } catch (error) {
   reportFailure(error, controller.signal.reason?.message);
   process.exitCode = 1;
@@ -928,4 +995,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰·등록 복구 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰·등록·취소 복구 검증 통과');

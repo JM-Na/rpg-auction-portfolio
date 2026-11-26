@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { clearPendingCancellations } from '../account/pendingCancellation';
 import { clearPendingRegistrations } from '../account/pendingRegistration';
 import { DetailSession, useDetailSession } from '../auth/DetailSession';
 import { AuctionBid } from './AuctionBid';
@@ -181,6 +182,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
               try {
                 clearPendingBids();
                 clearPendingRegistrations();
+                clearPendingCancellations();
               } catch {
                 setLogoutCleanupFailed(true);
               }
