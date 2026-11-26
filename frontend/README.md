@@ -58,6 +58,8 @@ Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chro
 
 입찰 응답 유실 시나리오에서는 실제 서버의 첫 `201`을 받은 뒤 브라우저에 전달될 응답만 끊는다. 같은 화면에서 동일한 `requestId`와 금액으로 재제출하면 원래 `201`·본문·`Location`이 반환되는지 확인한다. 재제출 전후 입찰 기록은 한 건, 가용·예약·총 Gold는 500·500·1,000으로 유지되는지 대조한다. [응답 유실 후 재제출 스모크 #88](https://github.com/JM-Na/rpg-auction/issues/88)
 
+판매 등록 응답 유실도 실제 서버가 `201`을 반환한 뒤 재현한다. 같은 탭을 새로고침하면 아이템은 경매 보관 중으로 표시된다. 등록 요청 복구에서 동일한 `requestId`와 본문을 재제출해 기존 `201`·본문·`Location`을 확인한다. 재제출 전후 최초 경매 한 건과 같은 아이템의 보관 상태를 대조한다. [판매 등록 재제출 스모크 #90](https://github.com/JM-Na/rpg-auction/issues/90)
+
 성공하거나 오류가 나면 스모크가 시작한 브라우저, 개발 서버, Spring과 임시 컨테이너를 정리한다. 실행 ID와 실패한 단계를 콘솔에서 확인할 수 있다. 이 명령은 기존 `check`와 별도로 실행한다. [이슈 #72](https://github.com/JM-Na/rpg-auction/issues/72)
 
 GitHub Actions의 `Browser bid smoke`도 같은 명령을 실행한다. `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 경매 등록·입찰·정산·취소·판매 목록 조회 등 시나리오에 관련된 백엔드 실행 경로가 바뀌면 적용한다. [워크플로와 적용 경로](../.github/workflows/web-smoke.yml)

@@ -91,7 +91,7 @@ async function loginSeller(page, seller) {
   await assertWallet(page, seller.memberId, initialGold, 0);
 }
 
-async function registerAuction(page, sellerId, startingBidGold = firstBidGold) {
+async function prepareRegistration(page, sellerId, startingBidGold) {
   const items = await readInventory(page, sellerId);
   assert.equal(items.length, 1, '판매자의 가입 지급 아이템 수');
   const [item] = items;
@@ -104,6 +104,11 @@ async function registerAuction(page, sellerId, startingBidGold = firstBidGold) {
   const dialog = page.getByRole('dialog', { name: '판매 등록' });
   await dialog.getByLabel('시작가 (Gold)').fill(String(startingBidGold));
   await dialog.getByLabel('경매 기간').selectOption(String(durationHours));
+  return { item, row, dialog };
+}
+
+async function registerAuction(page, sellerId, startingBidGold = firstBidGold) {
+  const { item, row, dialog } = await prepareRegistration(page, sellerId, startingBidGold);
   const [registration] = await Promise.all([
     page.waitForResponse(response => matchesResponse(response, 'POST', '/auctions')),
     dialog.getByRole('button', { name: '경매 등록' }).click(),
@@ -450,16 +455,16 @@ async function verifyConcurrentBids(browser, environment) {
   console.log(`동시 입찰 ${approved.amount} Gold 승인, ${refused.amount} Gold 잔액 부족 거절. 가용 ${wallet.availableGold} · 예약 ${wallet.reservedGold} · 총 ${wallet.totalGold} Gold`);
 }
 
-async function loseFirstBidResponse(page, path, dialog) {
+async function loseFirstCreatedResponse(page, path, submit) {
   const { promise: sent, resolve, reject } = Promise.withResolvers();
   await page.route(new URL(path, page.url()).href, async route => {
     try {
       const request = route.request().postDataJSON();
       // 실제 서버의 승인 응답을 받은 뒤 브라우저에 전달될 응답만 끊는다.
       const response = await route.fetch({ timeout, maxRedirects: 0, maxRetries: 0 }).catch(error => {
-        throw new Error('응답 유실용 입찰 요청을 서버에서 확인하지 못했습니다.', { cause: error });
+        throw new Error(`응답 유실을 재현할 POST ${path}를 서버에서 확인하지 못했습니다.`, { cause: error });
       });
-      const receipt = await readJson(response, 201, '유실되기 전 입찰 승인');
+      const receipt = await readJson(response, 201, `유실되기 전 POST ${path}`);
       const location = response.headers().location;
       await route.abort('failed');
       resolve({ request, receipt, location });
@@ -472,9 +477,21 @@ async function loseFirstBidResponse(page, path, dialog) {
   const [original] = await Promise.all([
     sent,
     page.waitForEvent('requestfailed', request => request.method() === 'POST' && new URL(request.url()).pathname === path),
-    dialog.getByRole('button', { name: '입찰 제출' }).click(),
+    submit.click(),
   ]);
   return original;
+}
+
+async function verifyReplayedCreation(page, path, submit, first) {
+  const [retry] = await Promise.all([
+    page.waitForResponse(response => matchesResponse(response, 'POST', path)),
+    submit.click(),
+  ]);
+  assert.deepEqual(retry.request().postDataJSON(), first.request, '최초와 동일한 재제출 요청 본문');
+  const replayed = await readJson(retry, 201, `재제출 POST ${path}`);
+  assert.deepEqual(replayed, first.receipt, '최초와 동일한 201 응답 본문');
+  assert.equal(await retry.headerValue('location'), first.location, '최초와 동일한 Location');
+  return replayed;
 }
 
 async function assertSingleBid(page, memberId, { bidId, auctionId, amount, acceptedAt }) {
@@ -501,7 +518,7 @@ async function verifyBidReplay(browser, environment) {
   const dialog = page.getByRole('dialog', { name: '입찰하기' });
   await dialog.getByLabel('입찰 금액').fill(String(firstBidGold));
 
-  const first = await loseFirstBidResponse(page, bidPath, dialog);
+  const first = await loseFirstCreatedResponse(page, bidPath, dialog.getByRole('button', { name: '입찰 제출' }));
   assert.equal(first.request.amount, firstBidGold, '첫 입찰의 요청 금액');
   assert.equal(first.receipt.amount, firstBidGold, '첫 입찰의 승인 금액');
   assert.equal(first.receipt.auctionId, auctionId);
@@ -519,20 +536,77 @@ async function verifyBidReplay(browser, environment) {
   console.log(`응답 유실 전 실제 201 승인 및 재제출 전 입찰 #${first.receipt.bidId}·예약 ${firstBidGold} Gold 확인`);
 
   await expect(recoveryDialog.getByText(`원래 입찰 금액 ${firstBidGold} Gold`, { exact: true })).toBeVisible();
-  const [retry] = await Promise.all([
-    page.waitForResponse(response => matchesResponse(response, 'POST', bidPath)),
-    recoveryDialog.getByRole('button', { name: '같은 요청으로 다시 제출' }).click(),
-  ]);
-  assert.deepEqual(retry.request().postDataJSON(), first.request, '재제출의 요청 ID와 금액');
-  const replayed = await readJson(retry, 201, '재제출 입찰 승인');
-  assert.deepEqual(replayed, first.receipt, '최초와 동일한 승인 본문');
-  assert.equal(await retry.headerValue('location'), first.location, '최초와 동일한 Location');
+  const replayed = await verifyReplayedCreation(page, bidPath,
+    recoveryDialog.getByRole('button', { name: '같은 요청으로 다시 제출' }), first);
   await expect(page.getByText(`입찰 접수 완료 · ${firstBidGold} Gold`, { exact: true })).toBeVisible();
   assert.equal(await page.evaluate(key => globalThis.sessionStorage.getItem(key), storageKey), null,
     '확정 후 삭제된 미확정 입찰');
   await assertSingleBid(page, memberId, replayed);
   await verifyBidHistory(page, replayed);
   console.log(`입찰 #${replayed.bidId}의 기존 201·본문·Location 재사용 및 예약 ${firstBidGold} Gold 유지 확인`);
+}
+
+async function assertSingleHeldAuction(page, sellerId, { auctionId, itemId }) {
+  const [sales, items] = await Promise.all([
+    requestJson(page.request, 'GET', '/me/auctions', 200),
+    readInventory(page, sellerId),
+  ]);
+  assert.deepEqual(sales.items.map(sale => sale.auctionId), [auctionId], '판매자에게 남은 최초 경매 한 건');
+  assert.equal(sales.nextCursor, null, '판매 목록의 다음 페이지');
+  assert.deepEqual(items.map(({ itemId, status, holdingAuctionId }) => ({ itemId, status, holdingAuctionId })),
+    [{ itemId, status: 'AUCTION_HELD', holdingAuctionId: auctionId }], '같은 아이템과 원래 보관 경매');
+}
+
+async function verifyRegistrationReplay(browser, environment) {
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  const page = await context.newPage();
+  page.setDefaultTimeout(timeout);
+  const seller = await signUp(page, 'smoke_registration_replay', '등록 응답 유실 판매자');
+  const { memberId } = seller;
+  await loginSeller(page, seller);
+  const { item, row, dialog } = await prepareRegistration(page, memberId, firstBidGold);
+  const path = '/auctions';
+  const first = await loseFirstCreatedResponse(page, path, dialog.getByRole('button', { name: '경매 등록' }));
+  const { auctionId } = first.receipt;
+  assert.deepEqual(first.request, {
+    itemId: item.itemId, startingBidGold: firstBidGold, durationHours, requestId: first.receipt.requestId,
+  }, '최초 판매 등록 본문');
+  assert.equal(first.receipt.itemId, item.itemId, '최초 등록의 아이템 ID');
+  assert.equal(first.receipt.startingBidGold, firstBidGold, '최초 등록의 시작가');
+  assert.equal(first.receipt.status, 'OPEN', '최초 등록의 경매 상태');
+  assert.equal(first.location, `${path}/${auctionId}`, '최초 판매 등록의 Location');
+  await expect(page.getByRole('alert')).toContainText('등록 결과를 확인하지 못했습니다.');
+  const recover = page.getByRole('button', { name: '등록 요청 복구', exact: true });
+  await expect(recover).toBeVisible();
+  const storageKey = `rpg-auction:pending-registration:${memberId}:${item.itemId}`;
+  const pending = await page.evaluate(key => JSON.parse(globalThis.sessionStorage.getItem(key)), storageKey);
+  assert.equal(pending?.memberId, memberId, '유실 뒤 보존된 판매자 ID');
+  assert.deepEqual(pending?.request, first.request, '유실 뒤 보존된 판매 등록 본문');
+  await assertSingleHeldAuction(page, memberId, first.receipt);
+  console.log(`응답 유실 전 실제 201 등록 및 재제출 전 경매 #${auctionId} 한 건과 아이템 보관 확인`);
+
+  // 인벤토리를 다시 읽어 보관 중인 아이템에서도 별도 복구 버튼을 사용할 수 있는지 확인한다.
+  await page.reload();
+  await expect(row.getByText('경매 보관 중', { exact: true })).toBeVisible();
+  await recover.click();
+  const recoveryDialog = page.getByRole('dialog', { name: '등록 요청 복구' });
+  await expect(recoveryDialog.getByText(`아이템 #${item.itemId} · ${firstBidGold} Gold · ${durationHours}시간`,
+    { exact: true })).toBeVisible();
+  await verifyReplayedCreation(page, path, recoveryDialog.getByRole('button', { name: '같은 요청으로 다시 제출' }), first);
+  await expect(recoveryDialog.getByRole('status')).toHaveText('경매 등록 완료');
+  await expect(recoveryDialog.getByRole('link', { name: '경매 상세 보기' })).toHaveAttribute('href', `/market/${auctionId}`);
+  assert.equal(await page.evaluate(key => globalThis.sessionStorage.getItem(key), storageKey), null,
+    '확정 후 삭제된 미확정 등록 요청');
+  await recoveryDialog.getByRole('button', { name: '닫기' }).click();
+  await expect(recover).toHaveCount(0);
+  await expect(row.getByText('경매 보관 중', { exact: true })).toBeVisible();
+  await expect(row.getByRole('link', { name: '경매 상세' })).toHaveAttribute('href', `/market/${auctionId}`);
+  await assertSingleHeldAuction(page, memberId, first.receipt);
+  await page.getByRole('link', { name: '내 판매 경매' }).click();
+  const sales = page.getByRole('list', { name: '판매 경매' }).getByRole('listitem');
+  await expect(sales).toHaveCount(1);
+  await expect(sales.getByRole('link', { name: item.itemName, exact: true })).toHaveAttribute('href', `/market/${auctionId}`);
+  console.log(`경매 #${auctionId}의 기존 201·본문·Location 재사용 및 경매 한 건·같은 아이템 보관 확인`);
 }
 
 function reportFailure(error, interrupted) {
@@ -613,6 +687,9 @@ try {
 
   console.log('입찰 승인 응답 유실과 같은 요청 재제출 검증');
   await verifyBidReplay(browser, environment);
+
+  console.log('판매 등록 응답 유실과 같은 요청 재제출 검증');
+  await verifyRegistrationReplay(browser, environment);
 } catch (error) {
   reportFailure(error, controller.signal.reason?.message);
   process.exitCode = 1;
@@ -620,4 +697,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰 재제출 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록 재제출 검증 통과');
