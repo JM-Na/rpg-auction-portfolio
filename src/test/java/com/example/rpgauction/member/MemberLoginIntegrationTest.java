@@ -562,6 +562,7 @@ class MemberLoginIntegrationTest {
         var utc = "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?Z$";
         myAuctions(seller.session(), "/me/auctions?phase=SOLD").exchange().expectStatus().isOk()
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store").expectBody()
+                .jsonPath("$.memberId").value(value -> assertThat(value).isEqualTo(Long.toString(seller.id())))
                 .jsonPath("$.items.length()").isEqualTo(1)
                 .jsonPath("$.items[0]").value(value -> assertThat((Map<?, ?>) value).hasSize(11))
                 .jsonPath("$.items[0].auctionId").value(value -> assertThat(value).isEqualTo(Long.toString(auctionId(location))))
@@ -578,8 +579,11 @@ class MemberLoginIntegrationTest {
                 .jsonPath("$.items[0].bidId").doesNotHaveJsonPath()
                 .jsonPath("$.items[0].winnerId").doesNotHaveJsonPath();
         assertAvailable(buyer.session(), item);
-        assertThat(auctionPage(myAuctions(buyer.session(), "/me/auctions")
-                .header("X-Member-Id", Long.toString(seller.id())).exchange()).items()).isEmpty();
+        myAuctions(buyer.session(), "/me/auctions").header("X-Member-Id", Long.toString(seller.id()))
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.memberId").value(value -> assertThat(value).isEqualTo(Long.toString(buyer.id())))
+                .jsonPath("$.items").isEmpty()
+                .jsonPath("$.nextCursor").value(value -> assertThat(value).isNull());
         client().get().uri(location).exchange().expectStatus().isOk().expectBody()
                 .jsonPath("$.phase").isEqualTo("SOLD");
     }
@@ -624,22 +628,27 @@ class MemberLoginIntegrationTest {
         long newest = insertWaitingAuction(seller.id(), listed.plusNanos(1_000));
 
         var first = auctionPage(myAuctions(seller.session(), "/me/auctions?phase=WAITING&limit=2").exchange());
+        assertThat(first.memberId()).isEqualTo(Long.toString(seller.id()));
         assertThat(first.items()).extracting(ListedAuction::auctionId)
                 .containsExactly(Long.toString(newest), Long.toString(tiedSecond));
         assertThat(first.nextCursor()).isEqualTo(cursor("1|me-auctions|WAITING|" + listed.toInstant() + "|" + tiedSecond));
         var second = auctionPage(myAuctions(seller.session(),
                 "/me/auctions?phase=WAITING&limit=1&cursor=" + first.nextCursor()).exchange());
+        assertThat(second.memberId()).isEqualTo(first.memberId());
         assertThat(second.items()).extracting(ListedAuction::auctionId).containsExactly(Long.toString(tiedFirst));
         var last = auctionPage(myAuctions(seller.session(),
                 "/me/auctions?phase=WAITING&cursor=" + second.nextCursor()).exchange());
+        assertThat(last.memberId()).isEqualTo(first.memberId());
         assertThat(last.items()).extracting(ListedAuction::auctionId).containsExactly(Long.toString(older));
         assertThat(last.nextCursor()).isNull();
 
         var otherFirst = auctionPage(myAuctions(other.session(), "/me/auctions?phase=WAITING&limit=1").exchange());
+        assertThat(otherFirst.memberId()).isEqualTo(Long.toString(other.id()));
         assertThat(otherFirst.items()).extracting(ListedAuction::auctionId).containsExactly(Long.toString(foreignNewest));
         assertThat(otherFirst.nextCursor()).isNotBlank();
         var owned = auctionPage(myAuctions(seller.session(), "/me/auctions?phase=WAITING&cursor=" + otherFirst.nextCursor())
                 .header("X-Member-Id", Long.toString(other.id())).exchange());
+        assertThat(owned.memberId()).isEqualTo(first.memberId());
         assertThat(owned.items()).extracting(ListedAuction::auctionId)
                 .containsExactly(Long.toString(newest), Long.toString(tiedSecond), Long.toString(tiedFirst), Long.toString(older))
                 .doesNotContain(Long.toString(foreignOlder));
@@ -956,7 +965,7 @@ class MemberLoginIntegrationTest {
     private record ListedBid(String bidId, String auctionId, long amount, String acceptedAt) {
     }
 
-    private record MyAuctionsPage(List<ListedAuction> items, String nextCursor) {
+    private record MyAuctionsPage(String memberId, List<ListedAuction> items, String nextCursor) {
     }
 
     private record ListedAuction(String auctionId, String phase) {

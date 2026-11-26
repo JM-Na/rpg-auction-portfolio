@@ -28,7 +28,7 @@ function isSale(item: AuctionDetail) {
 export async function fetchMySales(
   phase: Phase | undefined, cursor: string | null, signal: AbortSignal, previousMember?: string,
 ) {
-  // 판매 목록 응답에는 회원 ID가 없으므로 조회 전후의 인증 회원으로 계정을 확인한다.
+  // 조회 전후의 세션과 응답을 함께 확인해 중간에 조회한 다른 회원의 페이지를 거른다.
   const memberId = await sessionMember(signal);
   if (previousMember !== undefined && memberId !== previousMember) {
     throw new AccountPageError('session-unverified');
@@ -45,7 +45,8 @@ export async function fetchMySales(
   if (await sessionMember(signal) !== memberId) throw new AccountPageError('session-unverified');
   if ('error' in result) throw result.error;
 
-  const { items, nextCursor } = result.page;
+  const { memberId: responseMemberId, items, nextCursor } = result.page;
+  if (responseMemberId !== memberId) throw new AccountPageError('session-unverified');
   if (!items.every(isSale)) throw new AccountPageError('failed');
   return { memberId, items, nextCursor };
 }

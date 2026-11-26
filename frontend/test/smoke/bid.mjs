@@ -640,6 +640,7 @@ async function assertSingleHeldAuction(page, sellerId, { auctionId, itemId }) {
     requestJson(page.request, 'GET', '/me/items', 200),
   ]);
   const items = ownedItems(inventory, sellerId);
+  assert.equal(sales.memberId, sellerId, '판매 목록을 조회한 세션 회원');
   assert.deepEqual(sales.items.map(sale => sale.auctionId), [auctionId], '판매자에게 남은 최초 경매 한 건');
   assert.equal(sales.nextCursor, null, '판매 목록의 다음 페이지');
   assert.equal(inventory.nextCursor, null, '판매자 인벤토리의 다음 페이지');
@@ -749,7 +750,7 @@ async function verifyRegistrationSessionRecovery(browser, environment) {
       requestJson(page.request, 'GET', '/me/auctions', 200),
       requestJson(page.request, 'GET', '/me/items', 200),
     ]);
-    assert.deepEqual(otherSales, { items: [], nextCursor: null }, '다른 회원의 빈 판매 목록');
+    assert.deepEqual(otherSales, { memberId: other.memberId, items: [], nextCursor: null }, '다른 회원의 빈 판매 목록');
     const otherItems = ownedItems(otherInventory, other.memberId);
     assert.equal(otherItems.length, 1, '다른 회원의 가입 지급 아이템 한 건');
     assert.notEqual(otherItems[0].itemId, item.itemId, '서로 다른 회원의 아이템 ID');

@@ -100,7 +100,7 @@ class MyAuctionsQueryController {
         return Flux.defer(() -> store.listOwned(sellerId, phase, pageSize + 1, after)).collectList()
                 .timeout(QUERY_TIMEOUT)
                 .<ResponseEntity<?>>map(rows -> ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                        .body(page(rows, phase, pageSize)))
+                        .body(page(sellerId, rows, phase, pageSize)))
                 .onErrorResume(TimeoutException.class, error -> Mono.just(problem(HttpStatus.SERVICE_UNAVAILABLE,
                         "AUCTION_LIST_PROCESSING_TIMEOUT", "판매 경매 조회 시간이 초과되었습니다.", List.of())))
                 .onErrorResume(error -> {
@@ -111,14 +111,14 @@ class MyAuctionsQueryController {
     }
 
     /** 추가 행이 있으면 실제로 반환한 마지막 경매를 다음 커서에 담는다. */
-    private static Page page(List<Auction> rows, Phase phase, int limit) {
+    private static Page page(long sellerId, List<Auction> rows, Phase phase, int limit) {
         var visible = rows.subList(0, Math.min(rows.size(), limit));
         String next = null;
         if (rows.size() > limit) {
             var last = visible.getLast();
             next = encode(phase, new OwnedPosition(last.listedAt(), last.id()));
         }
-        return new Page(visible.stream().map(AuctionQueryController::detailFields).toList(), next);
+        return new Page(Long.toString(sellerId), visible.stream().map(AuctionQueryController::detailFields).toList(), next);
     }
 
     /** 필터의 생략은 커서 안에서만 ALL로 표현한다. */
@@ -174,6 +174,6 @@ class MyAuctionsQueryController {
                 .body(response.getBody());
     }
 
-    private record Page(List<Map<String, Object>> items, String nextCursor) {
+    private record Page(String memberId, List<Map<String, Object>> items, String nextCursor) {
     }
 }

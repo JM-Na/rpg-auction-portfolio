@@ -12,8 +12,8 @@ const waiting = {
   finalizedAt: null,
 };
 
-function sendSales(route, items) {
-  return route.fulfill({ json: { items, nextCursor: null } });
+function sendSales(route, items, memberId = '10') {
+  return route.fulfill({ json: { memberId, items, nextCursor: null } });
 }
 
 function sendSession(route, memberId = '10') {
@@ -219,7 +219,7 @@ test('확인창을 연 뒤 계정이 바뀌면 이전 판매 경매를 취소하
   let memberId = '10';
   let calls = 0;
   await page.route('**/auth/csrf', route => sendSession(route, memberId));
-  await page.route(salesApi, route => sendSales(route, memberId === '10' ? [waiting] : []));
+  await page.route(salesApi, route => sendSales(route, memberId === '10' ? [waiting] : [], memberId));
   await page.route(cancelPath, route => {
     calls += 1;
     return route.fulfill({ status: 403 });

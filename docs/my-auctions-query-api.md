@@ -30,7 +30,9 @@
 
 ## 응답과 낙찰 정보
 
-성공 시 `200 OK`와 `items`, `nextCursor`를 반환한다. 마지막 페이지의 `nextCursor`는 `null`이다. 결과가 없으면 `{"items":[],"nextCursor":null}`을 반환한다.
+성공 시 `200 OK`와 `memberId`, `items`, `nextCursor`를 반환한다. `memberId`는 해당 조회에 사용한 인증 회원 ID를 나타내는 양의 BIGINT JSON 문자열이며, 모든 페이지에 포함한다. 마지막 페이지의 `nextCursor`는 `null`이다. 회원 ID가 42이고 결과가 없으면 `{"memberId":"42","items":[],"nextCursor":null}`을 반환한다.
+
+아래 필드는 `items`의 각 경매에 포함한다.
 
 | 필드 | 의미 |
 | --- | --- |

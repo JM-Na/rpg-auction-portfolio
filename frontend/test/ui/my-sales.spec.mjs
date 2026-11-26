@@ -17,8 +17,8 @@ function sale(auctionId, itemName, phase = 'WAITING') {
   };
 }
 
-function sendPage(route, items, nextCursor = null) {
-  return route.fulfill({ json: { items, nextCursor } });
+function sendPage(route, items, nextCursor = null, memberId = '10') {
+  return route.fulfill({ json: { memberId, items, nextCursor } });
 }
 
 function sendSession(route, memberId) {
@@ -29,7 +29,7 @@ test('판매 목록을 열어 단계별 가격을 표시하고, 같은 조건의
   const requests = [];
   const auctionId = '9223372036854775807';
   await page.route('**/auth/csrf', route => sendSession(route, '10'));
-  await page.route(url => url.pathname === '/auctions', route => sendPage(route, []));
+  await page.route(url => url.pathname === '/auctions', route => route.fulfill({ json: { items: [], nextCursor: null } }));
   await page.route(salesApi, route => {
     const params = new URL(route.request().url()).searchParams;
     requests.push([...params.entries()]);
@@ -113,10 +113,10 @@ test('조회 도중 계정이 바뀌면 두 계정의 목록을 화면에서 비
   await page.route(salesApi, route => {
     if (new URL(route.request().url()).searchParams.has('cursor')) {
       memberId = '11';
-      return sendPage(route, [sale('23', '확인되지 않은 검')]);
+      return sendPage(route, [sale('23', '확인되지 않은 검')], null, memberId);
     }
     return memberId === '10' ? sendPage(route, [sale('7', '이전 계정의 검')], 'old-page')
-      : sendPage(route, [sale('9', '새 계정의 검')]);
+      : sendPage(route, [sale('9', '새 계정의 검')], null, memberId);
   });
 
   await page.goto(salesPath);
@@ -126,6 +126,67 @@ test('조회 도중 계정이 바뀌면 두 계정의 목록을 화면에서 비
   await expect(page.getByRole('list', { name: '판매 경매' })).toHaveCount(0);
   await page.getByRole('button', { name: '다시 시도' }).click();
   await expect(page.getByRole('list', { name: '판매 경매' }).getByRole('heading')).toHaveText(['새 계정의 검']);
+});
+
+test('조회 전후 계정이 A여도 중간에 받은 B의 경매와 취소 복구를 표시하지 않는다', async ({ page }) => {
+  const sequence = [];
+  let firstRead = true;
+  await page.addInitScript(() => {
+    sessionStorage.setItem('rpg-auction:pending-cancellation:11:23',
+      JSON.stringify({ memberId: '11', auctionId: '23', retryAt: 0 }));
+  });
+  await page.route('**/auth/csrf', route => {
+    sequence.push('csrf:10');
+    return sendSession(route, '10');
+  });
+  await page.route(salesApi, route => {
+    if (firstRead) {
+      firstRead = false;
+      sequence.push('sales:11');
+      return sendPage(route, [sale('23', 'B의 판매품')], 'b-cursor', '11');
+    }
+    return sendPage(route, [sale('7', 'A의 판매품')]);
+  });
+
+  await page.goto(salesPath);
+  await expect(page.getByRole('alert')).toHaveText('판매 경매를 불러오지 못했습니다.');
+  expect(sequence).toEqual(['csrf:10', 'sales:11', 'csrf:10']);
+  await expect(page.getByRole('link', { name: 'B의 판매품' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /취소 결과 다시 확인/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
+  await page.getByRole('button', { name: '다시 시도' }).click();
+  await expect(page.getByRole('list', { name: '판매 경매' }).getByRole('heading')).toHaveText(['A의 판매품']);
+  await expect(page.getByRole('button', { name: /취소 결과 다시 확인/ })).toHaveCount(0);
+});
+
+test('더 보기에서 다른 회원의 항목과 커서를 버리고 같은 필터의 첫 페이지부터 다시 읽는다', async ({ page }) => {
+  const cursors = [];
+  await page.route('**/auth/csrf', route => sendSession(route, '10'));
+  await page.route(salesApi, route => {
+    const { searchParams } = new URL(route.request().url());
+    expect(searchParams.get('phase')).toBe('WAITING');
+    const cursor = searchParams.get('cursor');
+    cursors.push(cursor);
+    if (cursor === 'old-a-cursor') return sendPage(route, [sale('23', 'B의 다음 판매품')], 'b-cursor', '11');
+    if (cursor === 'new-a-cursor') return sendPage(route, [sale('6', 'A의 다음 판매품')]);
+    expect(cursor).toBeNull();
+    return cursors.length === 1 ? sendPage(route, [sale('7', 'A의 이전 목록')], 'old-a-cursor')
+      : sendPage(route, [sale('8', 'A의 새 목록')], 'new-a-cursor');
+  });
+
+  await page.goto(salesPath + '?phase=WAITING');
+  const results = page.getByRole('list', { name: '판매 경매' });
+  await expect(results.getByRole('heading')).toHaveText(['A의 이전 목록']);
+  await page.getByRole('button', { name: '더 보기' }).click();
+  await expect(page.getByRole('alert')).toHaveText('판매 경매를 불러오지 못했습니다.');
+  await expect(results).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
+
+  await page.getByRole('button', { name: '다시 시도' }).click();
+  await expect(results.getByRole('heading')).toHaveText(['A의 새 목록']);
+  await page.getByRole('button', { name: '더 보기' }).click();
+  await expect(results.getByRole('heading')).toHaveText(['A의 새 목록', 'A의 다음 판매품']);
+  expect(cursors).toEqual([null, 'old-a-cursor', null, 'new-a-cursor']);
 });
 
 test('다음 페이지에서 세션이 만료되면 기존 목록을 비운다', async ({ page }) => {
@@ -158,7 +219,7 @@ test('다른 탭에서 계정을 전환하고 판매 목록 탭으로 돌아오�
   await context.route('**/auctions/7', route => route.fulfill({ json: sale('7', '이전 판매품') }));
   await context.route(salesApi, route => {
     expect(new URL(route.request().url()).searchParams.has('cursor')).toBe(false);
-    return sendPage(route, memberId === '10' ? [sale('7', '이전 판매품')] : [sale('9', '새 판매품')]);
+    return sendPage(route, memberId === '10' ? [sale('7', '이전 판매품')] : [sale('9', '새 판매품')], null, memberId);
   });
 
   await page.goto(salesPath);
