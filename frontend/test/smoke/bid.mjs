@@ -91,7 +91,7 @@ async function loginSeller(page, seller) {
   await assertWallet(page, seller.memberId, initialGold, 0);
 }
 
-async function registerAuction(page, sellerId) {
+async function registerAuction(page, sellerId, startingBidGold = firstBidGold) {
   const items = await readInventory(page, sellerId);
   assert.equal(items.length, 1, '판매자의 가입 지급 아이템 수');
   const [item] = items;
@@ -102,7 +102,7 @@ async function registerAuction(page, sellerId) {
   await expect(row.getByRole('heading', { name: item.itemName, exact: true })).toBeVisible();
   await row.getByRole('button', { name: '판매 등록' }).click();
   const dialog = page.getByRole('dialog', { name: '판매 등록' });
-  await dialog.getByLabel('시작가 (Gold)').fill(String(firstBidGold));
+  await dialog.getByLabel('시작가 (Gold)').fill(String(startingBidGold));
   await dialog.getByLabel('경매 기간').selectOption(String(durationHours));
   const [registration] = await Promise.all([
     page.waitForResponse(response => matchesResponse(response, 'POST', '/auctions')),
@@ -112,7 +112,7 @@ async function registerAuction(page, sellerId) {
   const receipt = await readJson(registration, 201, '브라우저 판매 등록');
   const { auctionId } = receipt;
   assert.equal(receipt.itemId, item.itemId, '등록한 아이템 ID');
-  assert.equal(receipt.startingBidGold, firstBidGold);
+  assert.equal(receipt.startingBidGold, startingBidGold);
   assert.equal(Date.parse(receipt.endsAt) - Date.parse(receipt.startsAt), durationHours * 60 * 60 * 1_000, '등록 기간');
   await expect(dialog.getByRole('status')).toHaveText('경매 등록 완료');
   await dialog.getByRole('button', { name: '닫기' }).click();
@@ -344,6 +344,102 @@ async function verifyUnsold(page, sellerId, environment) {
   assert.deepEqual(after, before, '유찰 전후 같은 판매자의 가용·예약·총 Gold');
 }
 
+async function submitConcurrentBids(attempts, memberId, environment) {
+  const { promise: gate, resolve: send } = Promise.withResolvers();
+  try {
+    const queued = attempts.map(() => Promise.withResolvers());
+    await Promise.all(attempts.map(({ page, path }, index) => page.route(new URL(path, page.url()).href, async route => {
+      queued[index].resolve();
+      await gate;
+      await route.continue();
+    }, { times: 1 })));
+    const responses = Promise.all(attempts.map(async ({ page, path, dialog }) => {
+      const [response] = await Promise.all([
+        page.waitForResponse(response => matchesResponse(response, 'POST', path)),
+        dialog.getByRole('button', { name: '입찰 제출' }).click(),
+      ]);
+      return response;
+    }));
+    // 브라우저의 준비가 끝난 뒤 락을 확보하고 두 POST를 실제 API로 함께 보낸다.
+    await Promise.race([Promise.all(queued.map(({ promise }) => promise)), responses]);
+    await environment.withWalletLock(memberId, async observeWaiters => {
+      send();
+      const pids = await observeWaiters();
+      console.log(`PostgreSQL 지갑 락에서 두 입찰 트랜잭션 대기 확인 (${pids.join(', ')})`);
+    });
+    return await responses;
+  } finally {
+    send();
+  }
+}
+
+async function verifyConcurrentBids(browser, environment) {
+  const startingGold = 700;
+  const amounts = [500, 400];
+  const auctions = [];
+  for (const [index, amount] of amounts.entries()) {
+    const context = await browser.newContext({ baseURL: environment.baseURL });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(timeout);
+      const seller = await signUp(page, `smoke_concurrent_seller_${index}`, `동시 입찰 판매자 ${index + 1}`);
+      await loginSeller(page, seller);
+      const auction = await registerAuction(page, seller.memberId, amount);
+      await environment.openAuction(auction);
+      auctions.push(auction);
+    } finally {
+      await context.close();
+    }
+  }
+
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  const [firstPage, secondPage] = await Promise.all([context.newPage(), context.newPage()]);
+  const bidder = await signUp(firstPage, 'smoke_concurrent_bidder', '동시 입찰 회원');
+  await environment.prepareConcurrentBidWallet(bidder.memberId);
+  const attempts = [firstPage, secondPage].map((page, index) => {
+    page.setDefaultTimeout(timeout);
+    const { auctionId } = auctions[index];
+    return { page, auctionId, amount: amounts[index], path: `/auctions/${auctionId}/bids`,
+      dialog: page.getByRole('dialog', { name: '입찰하기' }) };
+  });
+  const firstDetail = '/market/' + attempts[0].auctionId;
+  await firstPage.goto(firstDetail);
+  await loginFrom(firstPage, bidder, firstDetail);
+  await secondPage.goto('/market/' + attempts[1].auctionId);
+  for (const { page, dialog, amount } of attempts) {
+    await assertWallet(page, bidder.memberId, startingGold, 0);
+    await expect(page.getByText('입찰 진행 중', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '입찰하기' }).click();
+    await expect(dialog.getByText('가용 Gold 700 Gold', { exact: true })).toBeVisible();
+    await dialog.getByLabel('입찰 금액').fill(String(amount));
+  }
+
+  const responses = await submitConcurrentBids(attempts, bidder.memberId, environment);
+  for (const [index, response] of responses.entries()) {
+    assert.equal(response.request().postDataJSON().amount, attempts[index].amount, '동시 입찰 요청 금액');
+  }
+  const statuses = responses.map(response => response.status());
+  assert.deepEqual([...statuses].sort((a, b) => a - b), [201, 409], '동시 입찰의 HTTP 상태');
+  const approvedIndex = statuses.indexOf(201);
+  const refusedIndex = statuses.indexOf(409);
+  const approved = attempts[approvedIndex];
+  const refused = attempts[refusedIndex];
+  const receipt = await readJson(responses[approvedIndex], 201, '동시 입찰 승인');
+  assert.equal(receipt.auctionId, approved.auctionId);
+  assert.equal(receipt.amount, approved.amount);
+  const rejection = await readJson(responses[refusedIndex], 409, '동시 입찰 거절');
+  assert.equal(rejection.code, 'BID_INSUFFICIENT_GOLD');
+  await expect(approved.page.getByText(`입찰 접수 완료 · ${approved.amount} Gold`, { exact: true })).toBeVisible();
+  await expect(refused.dialog.getByRole('alert')).toHaveText('가용 Gold가 부족합니다.');
+
+  const [approvedDetail, refusedDetail] = await Promise.all([approved, refused].map(({ page, auctionId }) =>
+    requestJson(page.request, 'GET', '/auctions/' + auctionId, 200)));
+  assert.equal(approvedDetail.highestBidGold, approved.amount, '승인된 경매의 최고가');
+  assert.equal(refusedDetail.highestBidGold, null, '거절된 경매의 최고가');
+  const wallet = await assertWallet(approved.page, bidder.memberId, startingGold - approved.amount, approved.amount);
+  console.log(`동시 입찰 ${approved.amount} Gold 승인, ${refused.amount} Gold 잔액 부족 거절. 가용 ${wallet.availableGold} · 예약 ${wallet.reservedGold} · 총 ${wallet.totalGold} Gold`);
+}
+
 function reportFailure(error, interrupted) {
   if (error instanceof globalThis.SuppressedError) {
     reportFailure(error.suppressed, interrupted);
@@ -416,6 +512,9 @@ try {
   const unsoldSeller = await signUp(unsoldPage, 'smoke_unsold_seller', '스모크 유찰 판매자');
   await loginSeller(unsoldPage, unsoldSeller);
   await verifyUnsold(unsoldPage, unsoldSeller.memberId, environment);
+
+  console.log('같은 회원의 두 경매 동시 입찰 검증');
+  await verifyConcurrentBids(browser, environment);
 } catch (error) {
   reportFailure(error, controller.signal.reason?.message);
   process.exitCode = 1;
@@ -423,4 +522,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰 검증 통과');

@@ -46,13 +46,13 @@ async function resolveLocalDocker() {
   return docker;
 }
 
-async function waitFor(description, seconds, signal, read) {
+async function waitFor(description, seconds, signal, read, interval = 250) {
   const end = performance.now() + seconds * 1_000;
   while (performance.now() < end) {
     signal.throwIfAborted();
     const value = await read();
     if (value) return value;
-    await delay(250, undefined, { signal });
+    await delay(interval, undefined, { signal });
   }
   throw new Error(`${description} 준비 시간 ${seconds}초를 초과했습니다.`);
 }
@@ -176,15 +176,73 @@ export async function startEnvironment(resources, signal) {
   await vite.listen();
   const baseURL = `http://${loopback}:${vite.httpServer.address().port}`;
 
-  async function query(sql) {
+  const psql = ['psql', '-XAtq', '--set=ON_ERROR_STOP=1', '--username', database, '--dbname', database];
+
+  async function query(sql, timeout) {
     signal.throwIfAborted();
-    const { stdout } = await docker(['exec', name, 'psql', '-XAtq', '--set=ON_ERROR_STOP=1',
-      '--username', database, '--dbname', database, '--command', sql]);
+    const { stdout } = await docker(['exec', name, ...psql, '--command', sql], { timeout });
     return stdout.trim();
   }
 
   return {
     baseURL,
+    async prepareConcurrentBidWallet(memberId) {
+      assertTestIds(memberId);
+      // 격리 DB의 신규 회원 지갑과 전체 보유량을 같은 문장에서 300 Gold 줄인다.
+      const sql = `WITH adjusted AS (
+          UPDATE wallets SET available_gold = 700
+          WHERE member_id = ${memberId} AND available_gold = 1000 AND reserved_gold = 0
+          RETURNING member_id
+        )
+        UPDATE gold_supply SET outstanding_gold = outstanding_gold - 300
+        WHERE id = 1 AND EXISTS (SELECT 1 FROM adjusted)
+        RETURNING (SELECT member_id FROM adjusted)`;
+      if (await query(sql) !== memberId) throw new Error('동시 입찰용 지갑을 700 Gold로 준비하지 못했습니다.');
+    },
+    async withWalletLock(memberId, submitBids) {
+      assertTestIds(memberId);
+      signal.throwIfAborted();
+      const lockerName = 'smoke-wallet-' + randomUUID();
+      const locker = docker(['exec', '-i', '--env', `PGAPPNAME=${lockerName}`, name, ...psql]);
+      // 관찰 중 연결이 먼저 종료돼도 오류를 보관하고, 락 범위를 벗어날 때 종료 결과를 확인한다.
+      const finished = locker.then(({ stdout }) => ({ memberId: stdout.trim() }), error => ({ error }));
+      const input = locker.child.stdin;
+      input.on('error', () => {});
+      await using lockCleanup = new globalThis.AsyncDisposableStack();
+      lockCleanup.defer(async () => {
+        input.end('ROLLBACK;\n');
+        const result = await finished;
+        if (result.memberId !== memberId) {
+          throw new Error('테스트 지갑 락 연결이 정상 종료되지 않았습니다.', { cause: result.error });
+        }
+      });
+      input.write(`BEGIN;
+        SET LOCAL transaction_timeout = '7s';
+        SELECT member_id FROM wallets WHERE member_id = ${memberId} FOR NO KEY UPDATE;\n`);
+
+      const lockerPid = await waitFor('테스트 지갑 락', 3, signal, () => query(`SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND application_name = '${lockerName}'
+          AND state = 'idle in transaction' AND query LIKE 'SELECT member_id FROM wallets%FOR NO KEY UPDATE%'`, 1_000), 40);
+      assertTestIds(lockerPid);
+
+      return await submitBids(async () => {
+        // 두 번째 입찰은 첫 번째 대기자의 튜플 락을 기다릴 수 있어 차단 관계를 따라간다.
+        const sql = `WITH RECURSIVE wallet_waiters(pid) AS (
+          SELECT ${lockerPid}::integer
+          UNION
+          SELECT activity.pid FROM wallet_waiters blocker
+          JOIN pg_stat_activity activity ON blocker.pid = ANY(pg_blocking_pids(activity.pid))
+          WHERE activity.datname = current_database() AND activity.wait_event_type = 'Lock'
+            AND EXISTS (SELECT FROM pg_locks l WHERE l.pid = activity.pid AND l.granted
+                        AND l.relation = 'wallets'::regclass AND l.mode = 'RowShareLock')
+        )
+        SELECT pid FROM wallet_waiters WHERE pid <> ${lockerPid} ORDER BY pid`;
+        return waitFor('같은 지갑을 기다리는 두 입찰', 1.5, signal, async () => {
+          const waitingPids = (await query(sql, 700)).split('\n');
+          return waitingPids.length === 2 ? waitingPids : null;
+        }, 30);
+      });
+    },
     async openAuction({ auctionId, sellerId, itemId }) {
       assertTestIds(auctionId, sellerId, itemId);
       // 등록 유예 5분을 기다리는 대신 이 실행에서 등록한 경매의 시각만 조정한다.

@@ -54,6 +54,8 @@ Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chro
 
 입찰이 없는 경매는 임시 DB에서 해당 경매의 시각을 앞당기고 실제 배치가 유찰을 확정할 때까지 기다린다. 판매 목록에 유찰과 확정 시각이 표시되고, 같은 아이템이 판매 가능한 상태로 반환되는지 확인한다. 판매자 지갑의 가용·예약·총 Gold도 마감 전후에 대조한다. [유찰 스모크 #82](https://github.com/JM-Na/rpg-auction/issues/82)
 
+동시 입찰은 가용 700 Gold인 같은 회원의 두 탭에서 500 Gold와 400 Gold를 제출한다. 임시 DB에서 지갑 행을 잠깐 잠그고 별도 연결의 `pg_blocking_pids`로 두 입찰의 락 대기를 확인한 뒤 해제한다. 한 건은 승인되고 다른 건은 잔액 부족으로 거절되며, 승인 금액만 최고가와 예약에 반영되는지 확인한다. [동시 입찰 스모크 #86](https://github.com/JM-Na/rpg-auction/issues/86)
+
 성공하거나 오류가 나면 스모크가 시작한 브라우저, 개발 서버, Spring과 임시 컨테이너를 정리한다. 실행 ID와 실패한 단계를 콘솔에서 확인할 수 있다. 이 명령은 기존 `check`와 별도로 실행한다. [이슈 #72](https://github.com/JM-Na/rpg-auction/issues/72)
 
 GitHub Actions의 `Browser bid smoke`도 같은 명령을 실행한다. `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 경매 등록·입찰·정산·취소·판매 목록 조회 등 시나리오에 관련된 백엔드 실행 경로가 바뀌면 적용한다. [워크플로와 적용 경로](../.github/workflows/web-smoke.yml)
