@@ -57,6 +57,12 @@ async function waitFor(description, seconds, signal, read) {
   throw new Error(`${description} 준비 시간 ${seconds}초를 초과했습니다.`);
 }
 
+function assertTestIds(...ids) {
+  for (const id of ids) {
+    if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id)) throw new Error('테스트 데이터의 ID를 확인할 수 없습니다.');
+  }
+}
+
 async function startPostgres(resources, signal, docker, name, password) {
   const label = `com.example.rpgauction.smoke=${name}`;
   resources.defer(async () => {
@@ -111,6 +117,7 @@ async function startSpring(resources, signal, databasePort, password) {
     `--spring.flyway.url=jdbc:postgresql://${loopback}:${databasePort}/${database}`,
     `--spring.flyway.user=${database}`, '--spring.flyway.password=${SMOKE_DB_PASSWORD}',
     '--spring.flyway.enabled=true',
+    '--auction.settlement.scheduling.enabled=true',
   ], { env: { ...process.env, SMOKE_DB_PASSWORD: password }, stdio: ['ignore', 'pipe', 'pipe'] });
 
   let startupError;
@@ -168,12 +175,18 @@ export async function startEnvironment(resources, signal) {
   resources.defer(() => vite.close());
   await vite.listen();
   const baseURL = `http://${loopback}:${vite.httpServer.address().port}`;
+
+  async function query(sql) {
+    signal.throwIfAborted();
+    const { stdout } = await docker(['exec', name, 'psql', '-XAtq', '--set=ON_ERROR_STOP=1',
+      '--username', database, '--dbname', database, '--command', sql]);
+    return stdout.trim();
+  }
+
   return {
     baseURL,
     async openAuction({ auctionId, sellerId, itemId }) {
-      for (const id of [auctionId, sellerId, itemId]) {
-        if (typeof id !== 'string' || !/^[1-9]\d{0,18}$/.test(id)) throw new Error('테스트 경매의 ID를 확인할 수 없습니다.');
-      }
+      assertTestIds(auctionId, sellerId, itemId);
       // 등록 유예 5분을 기다리는 대신 이 실행에서 등록한 경매의 시각만 조정한다.
       const sql = `UPDATE auctions SET listed_at = statement_timestamp() - interval '6 minutes',
         starts_at = statement_timestamp() - interval '1 minute',
@@ -181,9 +194,23 @@ export async function startEnvironment(resources, signal) {
         WHERE id = ${auctionId} AND seller_id = ${sellerId} AND item_id = ${itemId}
           AND status = 'OPEN' AND current_bid_id IS NULL AND starts_at > statement_timestamp()
         RETURNING id`;
-      const { stdout } = await docker(['exec', name, 'psql', '-XAtq', '--set=ON_ERROR_STOP=1',
-        '--username', database, '--dbname', database, '--command', sql]);
-      if (stdout.trim() !== auctionId) throw new Error('테스트 경매 한 건의 입찰 시작 시각을 조정하지 못했습니다.');
+      if (await query(sql) !== auctionId) throw new Error('테스트 경매 한 건의 입찰 시작 시각을 조정하지 못했습니다.');
+    },
+    async expireAuction({ auctionId, sellerId, itemId, bidId, bidderId }) {
+      assertTestIds(auctionId, sellerId, itemId, bidId, bidderId);
+      // 승인된 입찰을 유효 기간 안에 두고, 마감 시각만 당겨 실제 정산 배치가 처리하게 한다.
+      const sql = `UPDATE auctions a SET ends_at = b.accepted_at + interval '1 microsecond'
+        FROM bids b
+        WHERE a.id = ${auctionId} AND a.seller_id = ${sellerId} AND a.item_id = ${itemId}
+          AND a.status = 'OPEN' AND a.ends_at > statement_timestamp()
+          AND a.current_bid_id = b.id AND b.auction_id = a.id AND b.id = ${bidId} AND b.bidder_id = ${bidderId}
+          AND a.starts_at <= b.accepted_at AND b.accepted_at + interval '1 microsecond' <= statement_timestamp()
+        RETURNING a.id`;
+      if (await query(sql) !== auctionId) throw new Error('테스트 경매 한 건의 마감 시각을 조정하지 못했습니다.');
+    },
+    async readItemOwner(itemId) {
+      assertTestIds(itemId);
+      return query(`SELECT owner_member_id FROM item_instances WHERE id = ${itemId}`);
     },
   };
 }

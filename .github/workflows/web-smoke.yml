@@ -22,8 +22,11 @@ on:
       - 'src/main/resources/**'
       - 'src/main/java/com/example/rpgauction/RpgAuctionApplication.java'
       - 'src/main/java/com/example/rpgauction/auction/AuctionRegistration*.java'
+      - 'src/main/java/com/example/rpgauction/auction/AuctionSettlement*.java'
       - 'src/main/java/com/example/rpgauction/auction/Registration*.java'
+      - 'src/main/java/com/example/rpgauction/auction/Settlement*.java'
       - 'src/main/java/com/example/rpgauction/auction/query/AuctionQuery*.java'
+      - 'src/main/java/com/example/rpgauction/auction/query/MyAuctionsQuery*.java'
       - 'src/main/java/com/example/rpgauction/bidding/**'
       - 'src/main/java/com/example/rpgauction/db/**'
       - 'src/main/java/com/example/rpgauction/inventory/**'
@@ -70,5 +73,5 @@ jobs:
         run: npm --prefix frontend ci
       - name: Install Chromium for the browser smoke test
         run: npm --prefix frontend exec -- playwright install --with-deps --only-shell chromium
-      - name: Run the browser bid smoke test
+      - name: Run the browser auction settlement smoke test
         run: npm --prefix frontend run test:smoke
