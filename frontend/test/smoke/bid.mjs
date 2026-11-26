@@ -501,8 +501,11 @@ async function assertSingleBid(page, memberId, { bidId, auctionId, amount, accep
   await assertWallet(page, memberId, initialGold - amount, amount);
 }
 
-async function readStoredBid(page, storageKey) {
-  return page.evaluate(key => JSON.parse(globalThis.sessionStorage.getItem(key)), storageKey);
+async function readStoredRequest(page, storageKey) {
+  return page.evaluate(key => {
+    const raw = globalThis.sessionStorage.getItem(key);
+    return raw === null ? null : JSON.parse(raw);
+  }, storageKey);
 }
 
 async function submitBidAndLoseResponse(page, bidder, auctionId) {
@@ -527,7 +530,7 @@ async function submitBidAndLoseResponse(page, bidder, auctionId) {
   await expect(recoveryDialog.getByRole('alert')).toContainText('입찰 접수 여부를 확인 중입니다.');
   const storageKey = `rpg-auction:pending-bid:${auctionId}:${memberId}`;
   const pending = { auctionId, memberId, ...first.request };
-  assert.deepEqual(await readStoredBid(page, storageKey), pending, '유실 뒤 보존된 미확정 입찰');
+  assert.deepEqual(await readStoredRequest(page, storageKey), pending, '유실 뒤 보존된 미확정 입찰');
   await assertSingleBid(page, memberId, first.receipt);
   console.log(`응답 유실 전 실제 201 승인 및 재제출 전 입찰 #${first.receipt.bidId}·예약 ${firstBidGold} Gold 확인`);
   return { detailPath, bidPath, first, storageKey, pending };
@@ -556,7 +559,7 @@ async function verifyBidReplay(browser, environment) {
   await verifyRecoveredBid(page, lostBid);
 }
 
-async function invalidateBidSession(page, memberId) {
+async function invalidateSession(page, memberId, protectedPath) {
   // 별도 API 클라이언트에서 서버 세션을 무효화해 원래 탭의 쿠키와 sessionStorage를 건드리지 않는다.
   const session = await request.newContext({
     baseURL: new URL(page.url()).origin,
@@ -572,11 +575,10 @@ async function invalidateBidSession(page, memberId) {
     await session.dispose();
   }
 
-  const [wallet] = await Promise.all([
-    page.waitForResponse(response => matchesResponse(response, 'GET', '/me/wallet')),
-    page.reload(),
-  ]);
-  assert.equal((await readJson(wallet, 401, '만료된 세션의 지갑 조회')).code, 'AUTH_REQUIRED');
+  // 원래 탭의 쿠키로 401 본문까지 먼저 확인한 뒤, 화면에서도 로그인이 필요한지 확인한다.
+  const expired = await requestJson(page.request, 'GET', protectedPath, 401);
+  assert.equal(expired.code, 'AUTH_REQUIRED');
+  await page.reload();
   await expect(page.getByRole('link', { name: '로그인', exact: true })).toBeVisible();
 }
 
@@ -596,8 +598,8 @@ async function verifyBidSessionRecovery(browser, environment) {
     page.on('request', outgoing => {
       if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === bidPath) bidPosts++;
     });
-    await invalidateBidSession(page, bidder.memberId);
-    assert.deepEqual(await readStoredBid(page, storageKey), pending, '세션 만료 후 보존된 미확정 입찰');
+    await invalidateSession(page, bidder.memberId, '/me/wallet');
+    assert.deepEqual(await readStoredRequest(page, storageKey), pending, '세션 만료 후 보존된 미확정 입찰');
 
     await loginFrom(page, other, detailPath);
     await page.getByRole('button', { name: '입찰하기', exact: true }).click();
@@ -610,10 +612,10 @@ async function verifyBidSessionRecovery(browser, environment) {
       { memberId: other.memberId, items: [], nextCursor: null }, '다른 회원의 빈 입찰 내역');
     await assertWallet(page, other.memberId, initialGold, 0);
     assert.equal(bidPosts, 0, '다른 회원 세션의 입찰 POST');
-    assert.deepEqual(await readStoredBid(page, storageKey), pending, '계정 불일치 후 보존된 미확정 입찰');
+    assert.deepEqual(await readStoredRequest(page, storageKey), pending, '계정 불일치 후 보존된 미확정 입찰');
     console.log('세션 만료 후 다른 회원에게 원래 입찰이 표시·전송되지 않고 지갑과 입찰 내역이 유지됨을 확인');
 
-    await invalidateBidSession(page, other.memberId);
+    await invalidateSession(page, other.memberId, '/me/wallet');
     await loginFrom(page, bidder, detailPath);
     const csrf = await requestJson(page.request, 'GET', '/auth/csrf', 200);
     assert.equal(csrf.memberId, bidder.memberId, '재로그인 세션의 CSRF 회원');
@@ -630,24 +632,22 @@ async function verifyBidSessionRecovery(browser, environment) {
 }
 
 async function assertSingleHeldAuction(page, sellerId, { auctionId, itemId }) {
-  const [sales, items] = await Promise.all([
+  const [sales, inventory] = await Promise.all([
     requestJson(page.request, 'GET', '/me/auctions', 200),
-    readInventory(page, sellerId),
+    requestJson(page.request, 'GET', '/me/items', 200),
   ]);
+  const items = ownedItems(inventory, sellerId);
   assert.deepEqual(sales.items.map(sale => sale.auctionId), [auctionId], '판매자에게 남은 최초 경매 한 건');
   assert.equal(sales.nextCursor, null, '판매 목록의 다음 페이지');
+  assert.equal(inventory.nextCursor, null, '판매자 인벤토리의 다음 페이지');
   assert.deepEqual(items.map(({ itemId, status, holdingAuctionId }) => ({ itemId, status, holdingAuctionId })),
     [{ itemId, status: 'AUCTION_HELD', holdingAuctionId: auctionId }], '같은 아이템과 원래 보관 경매');
 }
 
-async function verifyRegistrationReplay(browser, environment) {
-  const context = await browser.newContext({ baseURL: environment.baseURL });
-  const page = await context.newPage();
-  page.setDefaultTimeout(timeout);
-  const seller = await signUp(page, 'smoke_registration_replay', '등록 응답 유실 판매자');
+async function submitRegistrationAndLoseResponse(page, seller) {
   const { memberId } = seller;
   await loginSeller(page, seller);
-  const { item, row, dialog } = await prepareRegistration(page, memberId, firstBidGold);
+  const { item, dialog } = await prepareRegistration(page, memberId, firstBidGold);
   const path = '/auctions';
   const first = await loseFirstPostResponse(page, path, dialog.getByRole('button', { name: '경매 등록' }), 201);
   const { auctionId } = first.receipt;
@@ -662,20 +662,25 @@ async function verifyRegistrationReplay(browser, environment) {
   const recover = page.getByRole('button', { name: '등록 요청 복구', exact: true });
   await expect(recover).toBeVisible();
   const storageKey = `rpg-auction:pending-registration:${memberId}:${item.itemId}`;
-  const pending = await page.evaluate(key => JSON.parse(globalThis.sessionStorage.getItem(key)), storageKey);
+  const pending = await readStoredRequest(page, storageKey);
   assert.equal(pending?.memberId, memberId, '유실 뒤 보존된 판매자 ID');
   assert.deepEqual(pending?.request, first.request, '유실 뒤 보존된 판매 등록 본문');
   await assertSingleHeldAuction(page, memberId, first.receipt);
   console.log(`응답 유실 전 실제 201 등록 및 재제출 전 경매 #${auctionId} 한 건과 아이템 보관 확인`);
+  return { item, first, storageKey, pending };
+}
 
-  // 인벤토리를 다시 읽어 보관 중인 아이템에서도 별도 복구 버튼을 사용할 수 있는지 확인한다.
-  await page.reload();
+async function verifyRecoveredRegistration(page, { item, first, storageKey, pending }) {
+  const { auctionId } = first.receipt;
+  const row = page.getByRole('list', { name: '보유 아이템' }).getByRole('listitem');
+  const recover = page.getByRole('button', { name: '등록 요청 복구', exact: true });
   await expect(row.getByText('경매 보관 중', { exact: true })).toBeVisible();
   await recover.click();
   const recoveryDialog = page.getByRole('dialog', { name: '등록 요청 복구' });
   await expect(recoveryDialog.getByText(`아이템 #${item.itemId} · ${firstBidGold} Gold · ${durationHours}시간`,
     { exact: true })).toBeVisible();
-  await verifyReplayedCreation(page, path, recoveryDialog.getByRole('button', { name: '같은 요청으로 다시 제출' }), first);
+  await verifyReplayedCreation(page, '/auctions',
+    recoveryDialog.getByRole('button', { name: '같은 요청으로 다시 제출' }), first);
   await expect(recoveryDialog.getByRole('status')).toHaveText('경매 등록 완료');
   await expect(recoveryDialog.getByRole('link', { name: '경매 상세 보기' })).toHaveAttribute('href', `/market/${auctionId}`);
   assert.equal(await page.evaluate(key => globalThis.sessionStorage.getItem(key), storageKey), null,
@@ -684,12 +689,88 @@ async function verifyRegistrationReplay(browser, environment) {
   await expect(recover).toHaveCount(0);
   await expect(row.getByText('경매 보관 중', { exact: true })).toBeVisible();
   await expect(row.getByRole('link', { name: '경매 상세' })).toHaveAttribute('href', `/market/${auctionId}`);
-  await assertSingleHeldAuction(page, memberId, first.receipt);
+  await assertSingleHeldAuction(page, pending.memberId, first.receipt);
   await page.getByRole('link', { name: '내 판매 경매' }).click();
   const sales = page.getByRole('list', { name: '판매 경매' }).getByRole('listitem');
   await expect(sales).toHaveCount(1);
   await expect(sales.getByRole('link', { name: item.itemName, exact: true })).toHaveAttribute('href', `/market/${auctionId}`);
   console.log(`경매 #${auctionId}의 기존 201·본문·Location 재사용 및 경매 한 건·같은 아이템 보관 확인`);
+}
+
+async function verifyRegistrationReplay(browser, environment) {
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(timeout);
+    const seller = await signUp(page, 'smoke_registration_replay', '등록 응답 유실 판매자');
+    const lostRegistration = await submitRegistrationAndLoseResponse(page, seller);
+    // 인벤토리를 다시 읽어 보관 중인 아이템에서도 별도 복구 버튼을 사용할 수 있는지 확인한다.
+    await page.reload();
+    await verifyRecoveredRegistration(page, lostRegistration);
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyRegistrationSessionRecovery(browser, environment) {
+  const context = await browser.newContext({ baseURL: environment.baseURL });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(timeout);
+    const seller = await signUp(page, 'smoke_registration_session', '세션 복구 판매자');
+    const other = await signUp(page, 'smoke_registration_other', '다른 회원');
+    assert.notEqual(other.memberId, seller.memberId);
+    const lostRegistration = await submitRegistrationAndLoseResponse(page, seller);
+    const { item, first, storageKey, pending } = lostRegistration;
+
+    let registrationPosts = 0;
+    page.on('request', outgoing => {
+      if (outgoing.method() === 'POST' && new URL(outgoing.url()).pathname === '/auctions') registrationPosts++;
+    });
+    await invalidateSession(page, seller.memberId, '/me/items');
+    assert.deepEqual(await readStoredRequest(page, storageKey), pending, '세션 만료 후 보존된 등록 요청');
+    console.log('판매자 세션 무효화 후 인벤토리 401과 등록 요청 보존 확인');
+
+    await loginFrom(page, other, inventoryPath);
+    const otherRow = page.getByRole('list', { name: '보유 아이템' }).getByRole('listitem');
+    await expect(otherRow.getByText('판매 가능', { exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: '미확정 판매 등록' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '등록 요청 복구', exact: true })).toHaveCount(0);
+    await otherRow.getByRole('button', { name: '판매 등록', exact: true }).click();
+    const newRegistration = page.getByRole('dialog', { name: '판매 등록' });
+    await expect(newRegistration.getByLabel('시작가 (Gold)')).toHaveValue('');
+    await expect(newRegistration.getByLabel('경매 기간')).toHaveValue('');
+    await expect(page.getByRole('button', { name: '같은 요청으로 다시 제출' })).toHaveCount(0);
+    await newRegistration.getByRole('button', { name: '닫기' }).click();
+    const [otherSales, otherInventory] = await Promise.all([
+      requestJson(page.request, 'GET', '/me/auctions', 200),
+      requestJson(page.request, 'GET', '/me/items', 200),
+    ]);
+    assert.deepEqual(otherSales, { items: [], nextCursor: null }, '다른 회원의 빈 판매 목록');
+    const otherItems = ownedItems(otherInventory, other.memberId);
+    assert.equal(otherItems.length, 1, '다른 회원의 가입 지급 아이템 한 건');
+    assert.notEqual(otherItems[0].itemId, item.itemId, '서로 다른 회원의 아이템 ID');
+    assert.equal(otherItems[0].itemCode, item.itemCode);
+    assert.equal(otherItems[0].status, 'AVAILABLE');
+    assert.equal(otherItems[0].holdingAuctionId, null);
+    assert.equal(otherInventory.nextCursor, null);
+    assert.equal(registrationPosts, 0, '다른 회원 세션의 등록 POST');
+    assert.deepEqual(await readStoredRequest(page, storageKey), pending, '계정 불일치 후 보존된 등록 요청');
+    console.log('다른 회원에게 원래 등록 요청이 표시·전송되지 않고 판매 목록과 인벤토리가 유지됨을 확인');
+
+    await invalidateSession(page, other.memberId, '/me/items');
+    await loginFrom(page, seller, inventoryPath);
+    const csrf = await requestJson(page.request, 'GET', '/auth/csrf', 200);
+    assert.equal(csrf.memberId, pending.memberId, '재로그인 세션의 CSRF 회원');
+    await assertSingleHeldAuction(page, seller.memberId, first.receipt);
+    await expect(page.getByRole('button', { name: '등록 요청 복구', exact: true })).toBeEnabled();
+    assert.equal(registrationPosts, 0, '재로그인 후 자동 등록 POST');
+    await verifyRecoveredRegistration(page, lostRegistration);
+    assert.equal(registrationPosts, 1, '사용자 재제출로 전송된 등록 POST 한 건');
+    console.log(`같은 판매자 재로그인 후 경매 #${first.receipt.auctionId}의 기존 등록 결과와 아이템 보관 확인`);
+  } finally {
+    await context.close();
+  }
 }
 
 async function assertCancelledAuction(page, auctionId, cancelledAt) {
@@ -835,6 +916,9 @@ try {
   console.log('판매 등록 응답 유실과 같은 요청 재제출 검증');
   await verifyRegistrationReplay(browser, environment);
 
+  console.log('판매 등록 응답 유실과 세션 만료 후 같은 판매자의 결과 복구 검증');
+  await verifyRegistrationSessionRecovery(browser, environment);
+
   console.log('판매 취소 응답 유실과 같은 경매 취소 결과 확인');
   await verifyCancellationReplay(browser, environment);
 } catch (error) {
@@ -844,4 +928,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰 복구 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰·등록 복구 검증 통과');
