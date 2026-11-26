@@ -21,8 +21,10 @@ on:
       - 'gradlew'
       - 'src/main/resources/**'
       - 'src/main/java/com/example/rpgauction/RpgAuctionApplication.java'
+      - 'src/main/java/com/example/rpgauction/auction/AuctionCancellation*.java'
       - 'src/main/java/com/example/rpgauction/auction/AuctionRegistration*.java'
       - 'src/main/java/com/example/rpgauction/auction/AuctionSettlement*.java'
+      - 'src/main/java/com/example/rpgauction/auction/Cancellation*.java'
       - 'src/main/java/com/example/rpgauction/auction/Registration*.java'
       - 'src/main/java/com/example/rpgauction/auction/Settlement*.java'
       - 'src/main/java/com/example/rpgauction/auction/query/AuctionQuery*.java'
@@ -73,5 +75,5 @@ jobs:
         run: npm --prefix frontend ci
       - name: Install Chromium for the browser smoke test
         run: npm --prefix frontend exec -- playwright install --with-deps --only-shell chromium
-      - name: Run the browser auction settlement smoke test
+      - name: Run the browser auction smoke test
         run: npm --prefix frontend run test:smoke

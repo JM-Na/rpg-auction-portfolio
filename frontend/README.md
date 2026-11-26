@@ -50,8 +50,10 @@ Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chro
 
 시각 조정은 임시 DB에 등록한 해당 경매의 입찰 시작·마감 시점을 앞당기는 데 사용한다. 정산 후 판매 목록의 낙찰가와 확정 시각을 공개 상세와 비교한다. 판매자는 가용 1,500 Gold, 낙찰자는 가용 500 Gold이며 양쪽 예약 잔액은 0이다. 같은 아이템 ID의 인벤토리 이동과 DB 소유자도 확인한다. [거래 스모크 #78](https://github.com/JM-Na/rpg-auction/issues/78)
 
+별도 판매자 세션에서 등록 유예 중 취소의 `200` 응답과 판매 목록의 `CANCELLED` 표시, 같은 아이템의 반환을 검증한다. 반환된 아이템을 다시 등록하고 취소 확인창을 연 뒤 임시 DB에서 해당 경매의 입찰 시작 시각을 앞당긴다. `409 AUCTION_CANCEL_WINDOW_EXPIRED` 안내, 갱신된 판매 목록의 `BIDDING`, 같은 경매의 아이템 보관 상태 유지를 확인한다. [판매 취소 스모크 #80](https://github.com/JM-Na/rpg-auction/issues/80)
+
 성공하거나 오류가 나면 스모크가 시작한 브라우저, 개발 서버, Spring과 임시 컨테이너를 정리한다. 실행 ID와 실패한 단계를 콘솔에서 확인할 수 있다. 이 명령은 기존 `check`와 별도로 실행한다. [이슈 #72](https://github.com/JM-Na/rpg-auction/issues/72)
 
-GitHub Actions의 `Browser bid smoke`도 같은 명령을 실행한다. `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 경매 등록·입찰·정산·판매 목록 조회 등 시나리오에 관련된 백엔드 실행 경로가 바뀌면 적용한다. [워크플로와 적용 경로](../.github/workflows/web-smoke.yml)
+GitHub Actions의 `Browser bid smoke`도 같은 명령을 실행한다. `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 경매 등록·입찰·정산·취소·판매 목록 조회 등 시나리오에 관련된 백엔드 실행 경로가 바뀌면 적용한다. [워크플로와 적용 경로](../.github/workflows/web-smoke.yml)
 
 프론트 빌드 산출물을 실제 API와 같은 HTTPS 주소에서 제공하려면 [비공개 스테이징 배포](../docs/staging-deployment.md)를 따른다.

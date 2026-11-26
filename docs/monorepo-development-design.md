@@ -73,7 +73,7 @@ flowchart LR
 | --- | --- |
 | 기존 `Build and test` | `main` 대상 PR과 `main` 푸시에서 현재 이름과 트리거를 유지한다. 고정된 Java 21, Gradle Wrapper, Compose DB 격리, Docker, 전체 Gradle 테스트, 실패 보고서 업로드를 계속 실행한다. |
 | `Frontend build and test` 후보 | `frontend/`에 잠금 파일과 실제 검사가 생길 때 별도 워크플로로 추가한다. 프론트 코드·설정이나 화면 동작에 직접 영향을 주는 계약 변경에서 고정한 Node와 잠금 파일로 설치하고 린트, 타입 검사, 테스트, 빌드를 실행한다. |
-| `Web smoke` | `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 관련 백엔드 API와 실행 구성을 변경하면 별도 `Browser bid smoke` 검사를 실행한다. 임시 PostgreSQL과 분리된 브라우저 세션으로 판매 등록, 입찰 승인, Gold 예약, 입찰 내역, 실제 정산과 양쪽 잔액·아이템 소유권을 검증한다. [적용 경로](../.github/workflows/web-smoke.yml) |
+| `Web smoke` | `main` 대상 PR과 `main` 푸시에서 프론트 실행 파일, 스모크 코드, 관련 백엔드 API와 실행 구성을 변경하면 별도 `Browser bid smoke` 검사를 실행한다. 임시 PostgreSQL과 분리된 브라우저 세션으로 판매 등록, 입찰 승인, Gold 예약, 입찰 내역, 실제 정산과 양쪽 잔액·아이템 소유권을 검증한다. 유예 중 취소와 아이템 반환, 확인창을 연 뒤 유예 종료로 인한 거절과 보관 유지도 검증한다. [적용 경로](../.github/workflows/web-smoke.yml) |
 | 로컬 경매 시나리오 | 기존 PowerShell 명령으로 등록부터 마감·정산까지 확인한다. 브라우저 스모크는 별도 실행 진입점을 두고, 기존 스크립트의 DB 격리와 데이터 준비 방식을 참고한다. |
 
 `Build and test`는 `main` 대상 PR에서 공통으로 확인한다. 프론트 검사는 프론트와 화면에 영향을 주는 계약에 적용한다. `Browser bid smoke`는 해당 브라우저 시나리오가 사용하는 백엔드 경로 변경에도 적용한다. 각 검사 결과는 PR에서 확인한다. 프론트 CI와 스모크 워크플로는 잠금 파일과 `npm ci`를 사용한다.
@@ -92,7 +92,7 @@ flowchart LR
 | 실제 브라우저의 정상 입찰 | 시작 잔액 1,000 Gold인 계정이 500 Gold를 입찰하면 승인 결과와 가용·예약 Gold 각 500을 확인한다. 내 입찰 내역에서 승인 기록을 확인한다. |
 | 테스트 시작·실패·종료 | DB와 HTTP 준비를 제한 시간 안에서 확인한다. 실패 시 관찰한 상태, 실행 ID와 실패 지점을 남긴다. 출력물과 브라우저 기록의 비밀번호·쿠키·CSRF 토큰 노출을 방지한다. |
 
-판매 등록부터 실제 정산까지의 브라우저 스모크는 `npm --prefix frontend run test:smoke`로 독립 실행한다. JAR 빌드와 테스트 준비는 [프론트 실행 문서](../frontend/README.md#실제-api-거래-스모크-테스트)를 따른다.
+판매 등록부터 실제 정산까지의 흐름과 판매 취소 브라우저 스모크는 `npm --prefix frontend run test:smoke`로 독립 실행한다. JAR 빌드와 테스트 준비는 [프론트 실행 문서](../frontend/README.md#실제-api-거래-스모크-테스트)를 따른다.
 
 ## 적용 순서와 완료 기준
 
