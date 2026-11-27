@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { inventoryPath, loginDestination, myBidsPath, mySalesPath, signupHref } from '../market/marketRoutes';
+import { inventoryPath, loginDestination, myBidsPath, mySalesPath, signupHref, walletPath } from '../market/marketRoutes';
 import { AuthRequestError, fetchCsrf, postLogin } from './authApi';
 import { SignupSessionLogout } from './SignupSessionLogout';
 import '../market/market.css';
@@ -125,6 +125,7 @@ export function LoginPage() {
   const destinationLabel = destination === '/market' ? '경매 목록으로'
     : destination === myBidsPath ? '내 입찰 내역으로'
     : destination === inventoryPath ? '내 인벤토리로'
+    : destination === walletPath ? '내 Gold 지갑으로'
     : destination.split('?')[0] === mySalesPath ? '내 판매 경매로' : '경매 상세로';
 
   return (

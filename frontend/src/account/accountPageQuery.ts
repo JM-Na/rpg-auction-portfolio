@@ -1,4 +1,4 @@
-import { isMemberId } from '../auth/authApi';
+import { AuthRequestError, fetchCsrf, isMemberId } from '../auth/authApi';
 import { retryAfterSeconds } from '../httpResponse';
 
 export type AccountPage<Item> = { memberId: string; items: Item[]; nextCursor: string | null };
@@ -9,6 +9,15 @@ export class AccountPageError extends Error {
     readonly retrySeconds = 0) {
     super('Account page request failed');
   }
+}
+
+export async function sessionMember(signal: AbortSignal) {
+  const csrf = await fetchCsrf(signal).catch((error: unknown) => {
+    const retrySeconds = error instanceof AuthRequestError ? error.retrySeconds : 0;
+    throw new AccountPageError('session-unverified', retrySeconds);
+  });
+  if (csrf.memberId === undefined) throw new AccountPageError('login-required');
+  return csrf.memberId;
 }
 
 export async function fetchAccountPage<Item>(

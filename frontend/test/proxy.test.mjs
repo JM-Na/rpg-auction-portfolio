@@ -88,7 +88,7 @@ function localFetch(path, options) {
 
 test('지정된 화면 경로에서 React 진입점을 제공한다', async () => {
   for (const path of ['/', '/market?q=sword&phase=WAITING', '/market/42', '/account', '/account/bids',
-    '/account/inventory', '/login', '/signup']) {
+    '/account/inventory', '/account/wallet', '/login', '/signup']) {
     const response = await localFetch(path, { headers: browserHeaders });
     assert.equal(response.status, 200, path);
     assert.match(response.headers.get('content-type'), /^text\/html/);

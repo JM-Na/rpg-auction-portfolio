@@ -218,18 +218,21 @@ export async function startEnvironment(resources, signal) {
 
   return {
     baseURL,
-    async prepareConcurrentBidWallet(memberId) {
+    async setStartingGold(memberId, availableGold) {
       assertTestIds(memberId);
-      // 격리 DB의 신규 회원 지갑과 전체 보유량을 같은 문장에서 300 Gold 줄인다.
+      if (!Number.isSafeInteger(availableGold) || availableGold < 0 || availableGold >= 1_000) {
+        throw new Error('테스트 지갑의 가용 Gold는 0~999여야 합니다.');
+      }
+      // 격리 DB에서 이 실행의 신규 회원 지갑과 전체 보유량을 같은 문장으로 조정한다.
       const sql = `WITH adjusted AS (
-          UPDATE wallets SET available_gold = 700
+          UPDATE wallets SET available_gold = ${availableGold}
           WHERE member_id = ${memberId} AND available_gold = 1000 AND reserved_gold = 0
           RETURNING member_id
         )
-        UPDATE gold_supply SET outstanding_gold = outstanding_gold - 300
+        UPDATE gold_supply SET outstanding_gold = outstanding_gold - (1000 - ${availableGold})
         WHERE id = 1 AND EXISTS (SELECT 1 FROM adjusted)
         RETURNING (SELECT member_id FROM adjusted)`;
-      if (await query(sql) !== memberId) throw new Error('동시 입찰용 지갑을 700 Gold로 준비하지 못했습니다.');
+      if (await query(sql) !== memberId) throw new Error('신규 테스트 회원의 지갑을 조정하지 못했습니다.');
     },
     async withWalletLock(memberId, submitBids) {
       assertTestIds(memberId);

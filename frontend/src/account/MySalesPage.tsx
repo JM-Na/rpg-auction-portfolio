@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { subscribeToSessionChanges } from '../auth/sessionChanges';
 import { goldFormat, timeFormat } from '../market/auctionPresentation';
 import { phases, type AuctionDetail } from '../market/auctionQuery';
-import { inventoryPath, loginHref, mySalesPath, readMySalesPhase } from '../market/marketRoutes';
+import { inventoryPath, loginHref, mySalesPath, readMySalesPhase, walletPath } from '../market/marketRoutes';
 import { fetchMySales } from './mySalesQuery';
 import { clearPendingCancellation, readPendingCancellations, type PendingCancellation } from './pendingCancellation';
 import { SaleCancellationDialog, type CancellationNotice, type CancellationTarget } from './SaleCancellationDialog';
@@ -121,6 +121,7 @@ export function MySalesPage() {
         <nav className="market-links" aria-label="경매 메뉴">
           <a className="market-back" href="/market">경매 목록으로</a>
           <a className="market-back" href={inventoryPath}>내 인벤토리</a>
+          <a className="market-back" href={walletPath}>내 Gold 지갑</a>
         </nav>
         <form className="market-filters" action={mySalesPath} method="get">
           <div className="market-select">

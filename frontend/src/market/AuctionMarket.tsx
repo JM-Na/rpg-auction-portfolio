@@ -4,7 +4,7 @@ import {
   AuctionQueryError, defaultFilters, fetchAuctionPage, filterParams, phases, readFilters,
   type Auction, type Filters, type Phase,
 } from './auctionQuery';
-import { inventoryPath, mySalesPath } from './marketRoutes';
+import { inventoryPath, mySalesPath, walletPath } from './marketRoutes';
 import './market.css';
 
 type MarketView = { status: 'loading' | 'error' } | {
@@ -174,6 +174,7 @@ export function AuctionMarket() {
         <nav className="market-links" aria-label="내 경매 메뉴">
           <a className="market-back" href={inventoryPath}>내 인벤토리</a>
           <a className="market-back" href={mySalesPath}>내 판매 경매</a>
+          <a className="market-back" href={walletPath}>내 Gold 지갑</a>
         </nav>
         <div className="market-filters">
           <form className="market-search" role="search" aria-label="이름 검색" onSubmit={event => {

@@ -21,14 +21,18 @@ export function useAccountPage<Item>(
   const pending = useRef<AbortController | null>(null);
   const retry = useRef<{ timer: number; onElapsed?: () => void } | null>(null);
 
-  const cancel = useCallback(() => {
+  const abortRequest = useCallback(() => {
     pending.current?.abort();
     pending.current = null;
+  }, []);
+
+  const cancel = useCallback(() => {
+    abortRequest();
     if (retry.current !== null) {
       window.clearTimeout(retry.current.timer);
       retry.current = null;
     }
-  }, []);
+  }, [abortRequest]);
 
   const load = useCallback(async (cursor: string | null = null, memberId?: string,
     { keepView = false }: { keepView?: boolean } = {}) => {
@@ -114,7 +118,9 @@ export function useAccountPage<Item>(
 
     function hideCachedPage(event: PageTransitionEvent) {
       if (!event.persisted) return;
-      cancel();
+      abortRequest();
+      // 응답은 버리고 Retry-After 대기는 유지한다. 캐시에서 복원된 뒤에만 후속 조회를 예약한다.
+      if (retry.current !== null) delete retry.current.onElapsed;
       // 뒤로 가기 캐시에서 회원의 목록을 다시 표시하기 전에 현재 세션으로 조회한다.
       flushSync(() => {
         setSessionCheck(null);
@@ -123,10 +129,13 @@ export function useAccountPage<Item>(
     }
 
     function restoreCachedPage(event: PageTransitionEvent) {
-      if (event.persisted) {
-        wasAway = false;
-        void load();
+      if (!event.persisted) return;
+      wasAway = false;
+      if (retry.current !== null) {
+        retry.current.onElapsed = () => void load();
+        return;
       }
+      void load();
     }
 
     function markAway() {
@@ -172,7 +181,7 @@ export function useAccountPage<Item>(
       window.removeEventListener('pagehide', hideCachedPage);
       window.removeEventListener('pageshow', restoreCachedPage);
     };
-  }, [cancel, expireSession, load, reload, revalidate, watchSession]);
+  }, [abortRequest, cancel, expireSession, load, reload, revalidate, watchSession]);
 
   const retryFirstPage = sessionCheck === 'failed' ? revalidate : () => void load();
   return { view, load, retryBlocked, sessionCheck, retryFirstPage, reload, expireSession };

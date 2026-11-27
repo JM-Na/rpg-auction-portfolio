@@ -1,5 +1,5 @@
 import { goldFormat, timeFormat } from '../market/auctionPresentation';
-import { loginHref, myBidsPath } from '../market/marketRoutes';
+import { loginHref, myBidsPath, walletPath } from '../market/marketRoutes';
 import { fetchMyBids, type Bid } from './myBidsQuery';
 import { useAccountPage } from './useAccountPage';
 import '../market/market.css';
@@ -39,7 +39,10 @@ export function MyBidsPage() {
         </div>
       </header>
       <div className="market-content">
-        <a className="market-back" href="/market">경매 목록으로</a>
+        <nav className="market-links" aria-label="경매 메뉴">
+          <a className="market-back" href="/market">경매 목록으로</a>
+          <a className="market-back" href={walletPath}>내 Gold 지갑</a>
+        </nav>
         {visibleStatus === 'loading' && <p className="market-message" role="status">입찰 내역을 불러오는 중입니다.</p>}
         {visibleStatus === 'login-required' && (
           <div className="market-message">

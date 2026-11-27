@@ -3,6 +3,7 @@ import { phases, type Phase } from './auctionQuery';
 export const myBidsPath = '/account/bids';
 export const inventoryPath = '/account/inventory';
 export const mySalesPath = '/account/auctions';
+export const walletPath = '/account/wallet';
 export const signupPath = '/signup';
 
 export function detailRouteId(pathname: string) {
@@ -37,7 +38,7 @@ function detailReturnPath(path: string) {
 }
 
 function returnPath(path: string) {
-  if (path === myBidsPath || path === inventoryPath) return path;
+  if (path === myBidsPath || path === inventoryPath || path === walletPath) return path;
   if (!path.includes('#') && (path === mySalesPath || path.startsWith(`${mySalesPath}?`))) {
     const phase = readMySalesPhase(path.slice(mySalesPath.length));
     return phase === undefined ? mySalesPath : `${mySalesPath}?${new URLSearchParams({ phase })}`;

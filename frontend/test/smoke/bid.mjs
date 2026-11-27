@@ -8,6 +8,16 @@ import {
 } from './auction.mjs';
 
 const winningBidGold = 700;
+const walletPath = '/account/wallet';
+
+async function assertWalletView(page, memberId, availableGold, reservedGold) {
+  await expect(page).toHaveURL(walletPath);
+  const wallet = await assertWallet(page, memberId, availableGold, reservedGold);
+  const formatter = new Intl.NumberFormat('ko-KR');
+  const displayed = [wallet.availableGold, wallet.reservedGold, wallet.totalGold]
+    .map(gold => formatter.format(gold) + ' Gold');
+  await expect(page.getByLabel('Gold 잔액').locator('dd')).toHaveText(displayed);
+}
 
 async function verifyRebidAfterOutbid(browser, environment) {
   const auction = await openAuctionForSmoke(browser, environment, 'smoke_rebid_seller', '스모크 재입찰 판매자', 200);
@@ -281,7 +291,7 @@ async function verifyConcurrentBids(browser, environment) {
   const context = await browser.newContext({ baseURL: environment.baseURL });
   const [firstPage, secondPage] = await Promise.all([context.newPage(), context.newPage()]);
   const bidder = await signUp(firstPage, 'smoke_concurrent_bidder', '동시 입찰 회원');
-  await environment.prepareConcurrentBidWallet(bidder.memberId);
+  await environment.setStartingGold(bidder.memberId, startingGold);
   const attempts = [firstPage, secondPage].map((page, index) => {
     page.setDefaultTimeout(timeout);
     const { auctionId } = auctions[index];
@@ -810,7 +820,15 @@ try {
   await environment.openAuction(auction);
 
   console.log(`경매 ${auction.auctionId} 첫 입찰 ${firstBidGold} Gold와 예약 검증`);
-  const firstBid = await verifyBid(firstBidder, auction, firstBidGold);
+  const walletPage = await firstBidderContext.newPage();
+  walletPage.setDefaultTimeout(timeout);
+  const firstBid = await verifyBid(firstBidder, auction, firstBidGold, async () => {
+    await walletPage.goto('/market');
+    await walletPage.getByRole('navigation', { name: '내 경매 메뉴' }).getByRole('link', { name: '내 Gold 지갑' }).click();
+    await assertWalletView(walletPage, firstBidder.memberId, initialGold, 0);
+  });
+  await walletPage.reload();
+  await assertWalletView(walletPage, firstBidder.memberId, initialGold - firstBidGold, firstBidGold);
   await verifyBidHistory(firstBidderPage, firstBid);
   console.log(`경매 ${auction.auctionId} 최고가 ${winningBidGold} Gold 갱신과 새 예약 검증`);
   const winningBid = await verifyBid(secondBidder, auction, winningBidGold);
@@ -818,10 +836,17 @@ try {
   assert.notEqual(winningBid.bidId, firstBid.bidId, '두 입찰의 ID');
   console.log('최고가 갱신 후 첫 입찰자의 예약 해제 검증');
   await assertWallet(firstBidderPage, firstBidder.memberId, initialGold, 0);
+  await walletPage.reload();
+  await assertWalletView(walletPage, firstBidder.memberId, initialGold, 0);
+  await walletPage.close();
 
   console.log('경매 ' + auction.auctionId + ' 자동 정산과 판매 목록 검증');
   await environment.expireAuction({ ...auction, bidId: winningBid.bidId, bidderId: secondBidder.memberId });
   await verifySettlement(sellerPage, auction, firstBidder, secondBidder, environment);
+  await sellerPage.goto(walletPath);
+  await assertWalletView(sellerPage, seller.memberId, initialGold + winningBidGold, 0);
+  await secondBidderPage.goto(walletPath);
+  await assertWalletView(secondBidderPage, secondBidder.memberId, initialGold - winningBidGold, 0);
 
   console.log('같은 상세 탭에서 최고 입찰자 제한·추월 후 재입찰·마감 상태 확인');
   await verifyRebidAfterOutbid(browser, environment);
@@ -862,6 +887,16 @@ try {
 
   console.log('판매 취소 응답 유실과 세션 만료 후 같은 판매자의 결과 복구 검증');
   await verifyCancellationSessionRecovery(browser, environment);
+
+  console.log('실제 0 Gold 지갑과 로그인 복귀 검증');
+  const zeroContext = await browser.newContext({ baseURL });
+  const zeroPage = await zeroContext.newPage();
+  zeroPage.setDefaultTimeout(timeout);
+  const zeroMember = await signUp(zeroPage, 'smoke_zero_wallet', '스모크 지갑 회원');
+  await environment.setStartingGold(zeroMember.memberId, 0);
+  await zeroPage.goto(walletPath);
+  await loginFrom(zeroPage, zeroMember, walletPath);
+  await assertWalletView(zeroPage, zeroMember.memberId, 0, 0);
 } catch (error) {
   reportFailure(error, controller.signal.reason?.message);
   process.exitCode = 1;
@@ -869,4 +904,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·재입찰·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰·등록·취소 복구 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·재입찰·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도, 세션 만료 복구와 Gold 지갑 검증 통과');

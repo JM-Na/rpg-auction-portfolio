@@ -162,7 +162,7 @@ export async function submitBidFromDialog(page, auctionId, dialog, amount) {
   return response;
 }
 
-export async function verifyBid(bidder, { auctionId, itemName }, amount) {
+export async function verifyBid(bidder, { auctionId, itemName }, amount, beforeBid) {
   const { page, memberId } = bidder;
   const detailPath = '/market/' + auctionId + '?phase=BIDDING';
   await page.goto('/market?phase=BIDDING');
@@ -171,6 +171,7 @@ export async function verifyBid(bidder, { auctionId, itemName }, amount) {
   await expect(page.getByText('입찰 진행 중', { exact: true })).toBeVisible();
   await loginFrom(page, bidder, detailPath);
   await assertWallet(page, memberId, initialGold, 0);
+  await beforeBid?.();
 
   await page.getByRole('button', { name: '입찰하기' }).click();
   const dialog = page.getByRole('dialog', { name: '입찰하기' });

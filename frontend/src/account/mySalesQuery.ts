@@ -1,16 +1,6 @@
-import { AuthRequestError, fetchCsrf } from '../auth/authApi';
 import { phases, type AuctionDetail, type Phase } from '../market/auctionQuery';
 import { readAuctionId } from '../market/marketRoutes';
-import { AccountPageError, fetchAccountPageResponse } from './accountPageQuery';
-
-async function sessionMember(signal: AbortSignal) {
-  const csrf = await fetchCsrf(signal).catch((error: unknown) => {
-    const retrySeconds = error instanceof AuthRequestError ? error.retrySeconds : 0;
-    throw new AccountPageError('session-unverified', retrySeconds);
-  });
-  if (csrf.memberId === undefined) throw new AccountPageError('login-required');
-  return csrf.memberId;
-}
+import { AccountPageError, fetchAccountPageResponse, sessionMember } from './accountPageQuery';
 
 function isValidTime(value: unknown) {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));

@@ -1,4 +1,4 @@
-import { inventoryPath, loginHref, mySalesPath } from '../market/marketRoutes';
+import { inventoryPath, loginHref, mySalesPath, walletPath } from '../market/marketRoutes';
 import { fetchAccountPage } from './accountPageQuery';
 import { InventorySales, type InventoryItem } from './InventorySales';
 import { useAccountPage } from './useAccountPage';
@@ -25,6 +25,7 @@ export function MyInventoryPage() {
         <nav className="market-links" aria-label="경매 메뉴">
           <a className="market-back" href="/market">경매 목록으로</a>
           <a className="market-back" href={mySalesPath}>내 판매 경매</a>
+          <a className="market-back" href={walletPath}>내 Gold 지갑</a>
         </nav>
         {visibleStatus === 'loading' && <p className="market-message" role="status">인벤토리를 불러오는 중입니다.</p>}
         {visibleStatus === 'login-required' && (
