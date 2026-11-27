@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { chromium, expect, request } from '@playwright/test';
+import { clearFailureReport, writeFailureReport } from '../failure-report.mjs';
 import { startEnvironment } from './environment.mjs';
 import {
   assertWallet, durationHours, firstBidGold, initialGold, inventoryPath, loginFrom, loginSeller, matchesResponse,
@@ -784,12 +785,36 @@ function reportFailure(error, interrupted) {
 }
 
 const controller = new AbortController();
+const reportFile = 'web-smoke.json';
+const runStarted = performance.now();
+let stage = '실행 환경 준비';
+let stageStarted = runStarted;
+
+function beginStage(name, message = name) {
+  stage = name;
+  stageStarted = performance.now();
+  console.log(message);
+}
+
+function saveFailure(error) {
+  const cleanupFailed = error instanceof globalThis.SuppressedError || stage === '임시 서비스 정리';
+  while (error instanceof globalThis.SuppressedError) error = error.suppressed;
+  const failure = controller.signal.aborted ? 'interrupted'
+    : error?.code === 'ERR_ASSERTION' ? 'assertion' : error?.name === 'TimeoutError' ? 'timeout' : 'error';
+  const now = performance.now();
+  writeFailureReport(reportFile, {
+    stage, failure, cleanupFailed, elapsedMs: Math.round(now - runStarted), stageElapsedMs: Math.round(now - stageStarted),
+  });
+}
+
 const interrupt = () => controller.abort(new Error('거래 스모크 실행을 중단했습니다.'));
 process.once('SIGINT', interrupt);
 process.once('SIGTERM', interrupt);
 try {
+  clearFailureReport(reportFile);
   await using resources = new globalThis.AsyncDisposableStack();
   const environment = await startEnvironment(resources, controller.signal);
+  beginStage('Chromium 시작과 세션 준비');
   const browser = await chromium.launch({ timeout: 15_000 });
   resources.defer(() => browser.close());
   controller.signal.throwIfAborted();
@@ -808,18 +833,18 @@ try {
   firstBidderPage.setDefaultTimeout(timeout);
   secondBidderPage.setDefaultTimeout(timeout);
 
-  console.log('별도 브라우저 세션에 판매자·입찰자 두 명 가입');
+  beginStage('별도 브라우저 세션에 판매자·입찰자 두 명 가입');
   const seller = await signUp(sellerPage, 'smoke_seller', '스모크 판매자');
   const firstBidder = { page: firstBidderPage, ...await signUp(firstBidderPage, 'smoke_bidder', '스모크 첫 입찰자') };
   const secondBidder = { page: secondBidderPage, ...await signUp(secondBidderPage, 'smoke_high_bidder', '스모크 두 번째 입찰자') };
   assert.equal(new Set([seller.memberId, firstBidder.memberId, secondBidder.memberId]).size, 3, '세 회원의 ID');
 
-  console.log('판매자 브라우저에서 판매 등록');
+  beginStage('판매자 브라우저에서 판매 등록');
   await loginSeller(sellerPage, seller);
   const auction = await registerAuction(sellerPage, seller.memberId);
   await environment.openAuction(auction);
 
-  console.log(`경매 ${auction.auctionId} 첫 입찰 ${firstBidGold} Gold와 예약 검증`);
+  beginStage('첫 입찰과 Gold 예약 검증', `경매 ${auction.auctionId} 첫 입찰 ${firstBidGold} Gold와 예약 검증`);
   const walletPage = await firstBidderContext.newPage();
   walletPage.setDefaultTimeout(timeout);
   const firstBid = await verifyBid(firstBidder, auction, firstBidGold, async () => {
@@ -830,17 +855,17 @@ try {
   await walletPage.reload();
   await assertWalletView(walletPage, firstBidder.memberId, initialGold - firstBidGold, firstBidGold);
   await verifyBidHistory(firstBidderPage, firstBid);
-  console.log(`경매 ${auction.auctionId} 최고가 ${winningBidGold} Gold 갱신과 새 예약 검증`);
+  beginStage('최고가 갱신과 새 예약 검증', `경매 ${auction.auctionId} 최고가 ${winningBidGold} Gold 갱신과 새 예약 검증`);
   const winningBid = await verifyBid(secondBidder, auction, winningBidGold);
   await verifyBidHistory(secondBidderPage, winningBid);
   assert.notEqual(winningBid.bidId, firstBid.bidId, '두 입찰의 ID');
-  console.log('최고가 갱신 후 첫 입찰자의 예약 해제 검증');
+  beginStage('최고가 갱신 후 첫 입찰자의 예약 해제 검증');
   await assertWallet(firstBidderPage, firstBidder.memberId, initialGold, 0);
   await walletPage.reload();
   await assertWalletView(walletPage, firstBidder.memberId, initialGold, 0);
   await walletPage.close();
 
-  console.log('경매 ' + auction.auctionId + ' 자동 정산과 판매 목록 검증');
+  beginStage('자동 정산과 판매 목록 검증', '경매 ' + auction.auctionId + ' 자동 정산과 판매 목록 검증');
   await environment.expireAuction({ ...auction, bidId: winningBid.bidId, bidderId: secondBidder.memberId });
   await verifySettlement(sellerPage, auction, firstBidder, secondBidder, environment);
   await sellerPage.goto(walletPath);
@@ -848,10 +873,10 @@ try {
   await secondBidderPage.goto(walletPath);
   await assertWalletView(secondBidderPage, secondBidder.memberId, initialGold - winningBidGold, 0);
 
-  console.log('같은 상세 탭에서 최고 입찰자 제한·추월 후 재입찰·마감 상태 확인');
+  beginStage('같은 상세 탭에서 최고 입찰자 제한·추월 후 재입찰·마감 상태 확인');
   await verifyRebidAfterOutbid(browser, environment);
 
-  console.log('판매 취소 검증용 판매자 가입·로그인');
+  beginStage('판매 취소와 등록 유예 경계 검증');
   const cancellationContext = await browser.newContext({ baseURL });
   const cancellationPage = await cancellationContext.newPage();
   cancellationPage.setDefaultTimeout(timeout);
@@ -859,7 +884,7 @@ try {
   await loginSeller(cancellationPage, cancellationSeller);
   await verifyCancellation(cancellationPage, cancellationSeller.memberId, environment);
 
-  console.log('유찰 검증용 판매자 가입·로그인');
+  beginStage('자동 유찰과 아이템 반환 검증');
   const unsoldContext = await browser.newContext({ baseURL });
   const unsoldPage = await unsoldContext.newPage();
   unsoldPage.setDefaultTimeout(timeout);
@@ -867,28 +892,28 @@ try {
   await loginSeller(unsoldPage, unsoldSeller);
   await verifyUnsold(unsoldPage, unsoldSeller.memberId, environment);
 
-  console.log('같은 회원의 두 경매 동시 입찰 검증');
+  beginStage('같은 회원의 두 경매 동시 입찰 검증');
   await verifyConcurrentBids(browser, environment);
 
-  console.log('입찰 승인 응답 유실과 같은 요청 재제출 검증');
+  beginStage('입찰 승인 응답 유실과 같은 요청 재제출 검증');
   await verifyBidReplay(browser, environment);
 
-  console.log('입찰 응답 유실과 세션 만료 후 같은 회원의 승인 복구 검증');
+  beginStage('입찰 응답 유실과 세션 만료 후 같은 회원의 승인 복구 검증');
   await verifyBidSessionRecovery(browser, environment);
 
-  console.log('판매 등록 응답 유실과 같은 요청 재제출 검증');
+  beginStage('판매 등록 응답 유실과 같은 요청 재제출 검증');
   await verifyRegistrationReplay(browser, environment);
 
-  console.log('판매 등록 응답 유실과 세션 만료 후 같은 판매자의 결과 복구 검증');
+  beginStage('판매 등록 응답 유실과 세션 만료 후 같은 판매자의 결과 복구 검증');
   await verifyRegistrationSessionRecovery(browser, environment);
 
-  console.log('판매 취소 응답 유실과 같은 경매 취소 결과 확인');
+  beginStage('판매 취소 응답 유실과 같은 경매 취소 결과 확인');
   await verifyCancellationReplay(browser, environment);
 
-  console.log('판매 취소 응답 유실과 세션 만료 후 같은 판매자의 결과 복구 검증');
+  beginStage('판매 취소 응답 유실과 세션 만료 후 같은 판매자의 결과 복구 검증');
   await verifyCancellationSessionRecovery(browser, environment);
 
-  console.log('실제 0 Gold 지갑과 로그인 복귀 검증');
+  beginStage('실제 0 Gold 지갑과 로그인 복귀 검증');
   const zeroContext = await browser.newContext({ baseURL });
   const zeroPage = await zeroContext.newPage();
   zeroPage.setDefaultTimeout(timeout);
@@ -897,9 +922,15 @@ try {
   await zeroPage.goto(walletPath);
   await loginFrom(zeroPage, zeroMember, walletPath);
   await assertWalletView(zeroPage, zeroMember.memberId, 0, 0);
+  beginStage('임시 서비스 정리');
 } catch (error) {
-  reportFailure(error, controller.signal.reason?.message);
   process.exitCode = 1;
+  try {
+    saveFailure(error);
+  } catch {
+    console.error('실패 진단 파일을 저장하지 못했습니다.');
+  }
+  reportFailure(error, controller.signal.reason?.message);
 } finally {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);

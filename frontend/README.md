@@ -37,6 +37,19 @@ RPG_AUCTION_API_TARGET=http://127.0.0.1:18081
 
 루트의 `Build and test`는 기존 백엔드 검사를 담당한다. [프론트 개발 설계](../docs/monorepo-development-design.md) · [경매 목록 API](../docs/auction-query-api.md)
 
+### 실패 진단 아티팩트
+
+GitHub Actions에서 실패한 실행의 **Summary → Artifacts**를 열어 다음 파일을 다운로드할 수 있다. 보관 기간은 7일이며 이름 끝의 숫자는 실행 시도 번호다.
+
+| 아티팩트 | 로컬 파일 | 확인할 수 있는 정보 |
+| --- | --- | --- |
+| `frontend-playwright-failure-<시도 번호>` | `frontend/test-diagnostics/frontend-playwright.json` | 실행 결과, 러너 오류 건수, 실패한 테스트 파일과 줄, 실패 단계 종류와 위치, 재시도 번호와 소요 시간 |
+| `web-smoke-failure-<시도 번호>` | `frontend/test-diagnostics/web-smoke.json` | 실패한 시나리오 단계, 오류 유형, 정리 실패 여부, 전체 및 단계 소요 시간 |
+
+아티팩트에는 위 JSON만 담는다. 로그인 입력값, 세션 쿠키, CSRF 토큰이 들어갈 수 있는 화면 캡처, 첨부 파일, 네트워크 데이터와 원본 오류 메시지는 수집 대상에서 제외한다. 로컬 Playwright 실패 화면은 기존대로 `frontend/test-results/`에서 확인할 수 있다.
+
+검사가 통과하거나, 의존성 설치 등 진단 파일 생성 전 단계에서 실패하면 아티팩트가 생성되지 않는다. 실패 단계의 로그는 같은 Actions 실행의 **Jobs**에서 확인한다.
+
 ## 실제 API 거래 스모크 테스트
 
 Java 21, 로컬 Docker 엔진, 위 표의 프론트 의존성과 Playwright Chromium을 준비한다. Docker는 Unix 소켓 또는 Windows 로컬 명명된 파이프로 연결한다. 먼저 현재 소스의 Spring Boot JAR를 빌드하고, 이후 `test:smoke`로 같은 흐름을 다시 실행할 수 있다. 백엔드 소스를 변경하면 JAR를 다시 빌드한다.
