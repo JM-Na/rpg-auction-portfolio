@@ -77,7 +77,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
   const checkedBoundary = useRef<string | null>(null);
 
   const load = useCallback(async (replace = false) => {
-    if (auctionId === null || queryRetryTimer.current !== null || (pending.current && !replace)) return;
+    if (auctionId === null || queryRetryTimer.current !== null || (pending.current && !replace)) return null;
     pending.current?.abort();
 
     const controller = new AbortController();
@@ -88,10 +88,11 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
 
     try {
       const result = await fetchAuctionDetail(auctionId, controller.signal);
-      if (!controller.signal.aborted) {
-        currentAuction.current = result.status === 'ready' ? result.auction : null;
-        setView(result.status === 'ready' ? { ...result, refresh: 'idle' } : result);
-      }
+      if (controller.signal.aborted) return null;
+      const latest = result.status === 'ready' ? result.auction : null;
+      currentAuction.current = latest;
+      setView(result.status === 'ready' ? { ...result, refresh: 'idle' } : result);
+      return latest;
     } catch (error) {
       if (!controller.signal.aborted) {
         if (error instanceof AuctionDetailQueryError && error.retrySeconds > 0) {
@@ -106,6 +107,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
     } finally {
       if (pending.current === controller) pending.current = null;
     }
+    return null;
   }, [auctionId]);
 
   useEffect(() => {
@@ -198,7 +200,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
           auctionRetryBlocked={queryRetryBlocked}
           canStartBid={canStartBid} confirmBidPhase={confirmBidPhase}
           signedIn={sessionStatus === 'authenticated'}
-          onAuctionRefresh={() => void load(true)} onWalletRefresh={() => refreshSession(false)}
+          onAuctionRefresh={() => load(true)} onWalletRefresh={() => refreshSession(false)}
           onSessionExpired={expire} />}
         {refresh === 'loading' && <p role="status">경매 상태를 확인하는 중입니다.</p>}
         {(view.status === 'failed' || refresh === 'failed') && (

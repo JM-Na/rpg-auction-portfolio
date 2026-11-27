@@ -41,7 +41,7 @@ type Props = {
   auctionRetryBlocked: boolean;
   canStartBid: () => boolean;
   confirmBidPhase: () => Promise<boolean>;
-  onAuctionRefresh: () => void;
+  onAuctionRefresh: () => Promise<AuctionDetail | null>;
   onWalletRefresh: () => void;
   onSessionExpired: () => void;
 };
@@ -133,11 +133,17 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
     setAmountError('');
     setNotice('');
     try {
+      // 새 입찰은 상세를 갱신하고, 미확정 입찰은 마감 뒤에도 원래 요청으로 확인한다.
+      if (!recorded) {
+        const latest = await onAuctionRefresh();
+        if (latest?.phase !== 'BIDDING' || latest.highestBidGold === maximumBid) return;
+      }
       const currentWallet = await fetchBidWallet(recorded?.memberId);
       if (!currentWallet) {
         accountChanged();
         return;
       }
+      if (!recorded && !canStartBid()) return;
       if (wallet && currentWallet.memberId !== wallet.memberId) setAccepted(null);
       setWallet(currentWallet);
       setOpen(true);
@@ -199,7 +205,7 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
       setPendingBid(null);
       setAccepted(acceptedAmount);
       setOpen(false);
-      onAuctionRefresh();
+      void onAuctionRefresh();
       onWalletRefresh();
     } catch (error) {
       if (error instanceof AuthRequestError && error.code === 'AUTH_REQUIRED') {
@@ -235,7 +241,7 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
         if (refused.action === 'close' || refused.action === 'phase' || refused.action === 'seller' || refused.action === 'highest') {
           setOpen(false);
         }
-        if (refused.action === 'price' || refused.action === 'phase' || refused.action === 'highest') onAuctionRefresh();
+        if (refused.action === 'price' || refused.action === 'phase' || refused.action === 'highest') void onAuctionRefresh();
         if (refused.action === 'wallet') {
           try {
             const currentWallet = await fetchBidWallet(bid.memberId);

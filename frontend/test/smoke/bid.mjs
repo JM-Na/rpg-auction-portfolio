@@ -155,6 +155,15 @@ async function verifyBidHistory(page, { auctionId, amount, acceptedAt }) {
   await expect(history.locator('time')).toHaveAttribute('datetime', acceptedAt);
 }
 
+async function submitBidFromDialog(page, auctionId, dialog, amount) {
+  await dialog.getByLabel('입찰 금액').fill(String(amount));
+  const [response] = await Promise.all([
+    page.waitForResponse(response => matchesResponse(response, 'POST', '/auctions/' + auctionId + '/bids')),
+    dialog.getByRole('button', { name: '입찰 제출' }).click(),
+  ]);
+  return response;
+}
+
 async function verifyBid(bidder, { auctionId, itemName }, amount) {
   const { page, memberId } = bidder;
   const detailPath = '/market/' + auctionId + '?phase=BIDDING';
@@ -168,11 +177,7 @@ async function verifyBid(bidder, { auctionId, itemName }, amount) {
   await page.getByRole('button', { name: '입찰하기' }).click();
   const dialog = page.getByRole('dialog', { name: '입찰하기' });
   await expect(dialog.getByText('가용 Gold 1,000 Gold')).toBeVisible();
-  await dialog.getByLabel('입찰 금액').fill(String(amount));
-  const [bid] = await Promise.all([
-    page.waitForResponse(response => matchesResponse(response, 'POST', '/auctions/' + auctionId + '/bids')),
-    dialog.getByRole('button', { name: '입찰 제출' }).click(),
-  ]);
+  const bid = await submitBidFromDialog(page, auctionId, dialog, amount);
   const receipt = await readJson(bid, 201, '브라우저 입찰');
   assert.equal(receipt.auctionId, auctionId);
   assert.equal(receipt.amount, amount);
@@ -182,8 +187,6 @@ async function verifyBid(bidder, { auctionId, itemName }, amount) {
   const highestBid = page.locator('dl > div').filter({ has: page.getByText('최고가', { exact: true }) });
   await expect(highestBid.getByText(`${amount} Gold`, { exact: true })).toBeVisible();
   await assertWallet(page, memberId, initialGold - amount, amount);
-
-  await verifyBidHistory(page, receipt);
   return receipt;
 }
 
@@ -196,6 +199,63 @@ async function waitForSettlement(page, auctionId, phase) {
   assert.equal(detail.status, 'CLOSED');
   assert.ok(Number.isFinite(Date.parse(detail.finalizedAt)), '공개 경매 상세의 정산 확정 시각');
   return detail;
+}
+
+async function verifyRebidAfterOutbid(browser, environment) {
+  const auction = await openAuctionForSmoke(browser, environment, 'smoke_rebid_seller', '스모크 재입찰 판매자', 200);
+  const { auctionId } = auction;
+  const firstContext = await browser.newContext({ baseURL: environment.baseURL });
+  const secondContext = await browser.newContext({ baseURL: environment.baseURL });
+  try {
+    const page = await firstContext.newPage();
+    const secondPage = await secondContext.newPage();
+    page.setDefaultTimeout(timeout);
+    secondPage.setDefaultTimeout(timeout);
+    const first = { page, ...await signUp(page, 'smoke_rebid_first', '스모크 재입찰 첫 입찰자') };
+    const second = { page: secondPage, ...await signUp(secondPage, 'smoke_rebid_second', '스모크 재입찰 두 번째 입찰자') };
+    const original = await verifyBid(first, auction, 200);
+    const open = page.getByRole('button', { name: '입찰하기', exact: true });
+    const dialog = page.getByRole('dialog', { name: '입찰하기' });
+
+    await open.click();
+    const refused = await submitBidFromDialog(page, auctionId, dialog, 201);
+    assert.equal((await readJson(refused, 409, '현재 최고 입찰자의 재입찰 거절')).code, 'BID_ALREADY_HIGHEST');
+    await expect(page.getByRole('alert')).toHaveText('이미 최고 입찰자입니다.');
+    await open.click();
+    await expect(dialog.getByText('최소 입찰가 201 Gold')).toBeVisible();
+    await expect(dialog.getByText('가용 Gold 800 Gold')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '입찰 제출' })).toBeDisabled();
+    await dialog.getByRole('button', { name: '닫기' }).click();
+
+    await verifyBid(second, auction, 300);
+    const highestBid = page.locator('dl > div').filter({ has: page.getByText('최고가', { exact: true }) });
+    await expect(highestBid.getByText('200 Gold', { exact: true })).toBeVisible();
+    await open.click();
+    await expect(dialog.getByText('최소 입찰가 301 Gold')).toBeVisible();
+    await expect(dialog.getByText('가용 Gold 1,000 Gold')).toBeVisible();
+    const accepted = await submitBidFromDialog(page, auctionId, dialog, 301);
+    const rebid = await readJson(accepted, 201, '추월당한 회원의 재입찰 승인');
+    assert.equal(rebid.auctionId, auctionId);
+    assert.equal(rebid.amount, 301);
+    assert.notEqual(rebid.bidId, original.bidId);
+    await expect(page.getByText('입찰 접수 완료 · 301 Gold')).toBeVisible();
+    await assertWallet(page, first.memberId, 699, 301);
+    await assertWallet(secondPage, second.memberId, initialGold, 0);
+
+    await environment.expireAuction({ ...auction, bidId: rebid.bidId, bidderId: first.memberId });
+    await waitForSettlement(page, auctionId, 'SOLD');
+    await expect(page.locator('[data-phase="BIDDING"]')).toBeVisible();
+    await open.click();
+    await expect(page.locator('[data-phase="SOLD"]')).toBeVisible();
+    await expect(open).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    const { items } = await requestJson(page.request, 'GET', '/me/bids', 200);
+    assert.deepEqual(items.map(({ bidId, amount }) => ({ bidId, amount })), [
+      { bidId: rebid.bidId, amount: 301 }, { bidId: original.bidId, amount: 200 },
+    ]);
+  } finally {
+    await Promise.all([firstContext.close(), secondContext.close()]);
+  }
 }
 
 async function openSettledSale(page, auction, { phase, finalizedAt }) {
@@ -943,8 +1003,10 @@ try {
 
   console.log(`경매 ${auction.auctionId} 첫 입찰 ${firstBidGold} Gold와 예약 검증`);
   const firstBid = await verifyBid(firstBidder, auction, firstBidGold);
+  await verifyBidHistory(firstBidderPage, firstBid);
   console.log(`경매 ${auction.auctionId} 최고가 ${winningBidGold} Gold 갱신과 새 예약 검증`);
   const winningBid = await verifyBid(secondBidder, auction, winningBidGold);
+  await verifyBidHistory(secondBidderPage, winningBid);
   assert.notEqual(winningBid.bidId, firstBid.bidId, '두 입찰의 ID');
   console.log('최고가 갱신 후 첫 입찰자의 예약 해제 검증');
   await assertWallet(firstBidderPage, firstBidder.memberId, initialGold, 0);
@@ -952,6 +1014,9 @@ try {
   console.log('경매 ' + auction.auctionId + ' 자동 정산과 판매 목록 검증');
   await environment.expireAuction({ ...auction, bidId: winningBid.bidId, bidderId: secondBidder.memberId });
   await verifySettlement(sellerPage, auction, firstBidder, secondBidder, environment);
+
+  console.log('같은 상세 탭에서 최고 입찰자 제한·추월 후 재입찰·마감 상태 확인');
+  await verifyRebidAfterOutbid(browser, environment);
 
   console.log('판매 취소 검증용 판매자 가입·로그인');
   const cancellationContext = await browser.newContext({ baseURL });
@@ -996,4 +1061,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰·등록·취소 복구 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·재입찰·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도와 세션 만료 후 입찰·등록·취소 복구 검증 통과');
