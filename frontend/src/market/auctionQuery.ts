@@ -49,7 +49,7 @@ export function filterParams({ q, phase }: Filters) {
 }
 
 export class AuctionQueryError extends Error {
-  constructor(readonly invalidCursor: boolean) {
+  constructor(readonly invalidCursor: boolean, readonly retrySeconds: number) {
     super('Auction list request failed');
   }
 }
@@ -71,7 +71,8 @@ export async function fetchAuctionPage(filters: Filters, cursor: string | null, 
       : null;
     const invalidCursor = Array.isArray(problem?.errors)
       && problem.errors.some(error => error?.field === 'cursor' && error?.code === 'INVALID_CURSOR');
-    throw new AuctionQueryError(invalidCursor);
+    const retrySeconds = response.status === 503 ? retryAfterSeconds(response) : 0;
+    throw new AuctionQueryError(invalidCursor, retrySeconds);
   }
   return response.json();
 }

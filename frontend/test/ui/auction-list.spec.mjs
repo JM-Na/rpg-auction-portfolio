@@ -23,6 +23,12 @@ function filters(url) {
   return Object.fromEntries(new URL(url).searchParams);
 }
 
+async function pauseClock(page) {
+  const now = Date.now();
+  await page.clock.install({ time: new Date(now - 60_000) });
+  await page.clock.pauseAt(new Date(now));
+}
+
 test('기본 목록은 BIDDING을 조회하고 표시 순서와 가격을 유지한다', async ({ page }) => {
   const firstPage = Promise.withResolvers();
   await page.route(auctionPath, async route => {
@@ -123,6 +129,7 @@ test('공유 URL, 새로고침, 뒤로·앞으로 가기에서 첫 페이지를 
 });
 
 test('다음 페이지 실패 후 같은 커서로 재시도하고 결과를 한 번만 추가한다', async ({ page }) => {
+  await pauseClock(page);
   const nextPage = Promise.withResolvers();
   const nextRequests = [];
   await page.route(auctionPath, async route => {
@@ -138,8 +145,18 @@ test('다음 페이지 실패 후 같은 커서로 재시도하고 결과를 한
   await page.getByRole('button', { name: '더 보기' }).click();
   await expect(page.getByRole('alert')).toHaveText('다음 경매를 불러오지 못했습니다.');
   await expect(listNames(page)).toHaveText(['첫 번째']);
+  const retry = page.getByRole('button', { name: '다시 시도', exact: true });
   try {
-    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(retry).toBeDisabled();
+    await page.clock.runFor(999);
+    await expect(retry).toBeDisabled();
+    await expect(listNames(page)).toHaveText(['첫 번째']);
+    expect(nextRequests).toHaveLength(1);
+
+    await page.clock.runFor(1);
+    await expect(retry).toBeEnabled();
+    expect(nextRequests).toHaveLength(1);
+    await retry.click();
     await expect(page.getByRole('button', { name: '불러오는 중' })).toBeDisabled();
     await expect(listNames(page)).toHaveText(['첫 번째']);
   } finally {
@@ -209,6 +226,148 @@ test('조건 변경 이후 늦게 도착한 이전 페이지를 반영하지 않
   await (await response).finished();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expect(listNames(page)).toHaveText(['현재 조건']);
+});
+
+test('필터 변경 뒤 도착한 이전 503은 새 목록의 오류나 대기 상태로 반영하지 않는다', async ({ page }) => {
+  const oldPage = Promise.withResolvers();
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch;
+    window.fetch = (resource, options) => originalFetch(resource, { ...options, signal: undefined });
+  });
+  await page.route(auctionPath, async route => {
+    const query = filters(route.request().url());
+    if (query.cursor === 'old-cursor') {
+      await oldPage.promise;
+      return route.fulfill({ status: 503, headers: { 'Retry-After': '1' } });
+    }
+    if (query.phase === 'BIDDING') return reply(route, [auction('1', '이전 조건')], 'old-cursor');
+    if (query.cursor === 'new-cursor') return reply(route, [auction('3', '현재 조건의 다음 경매', { phase: 'WAITING' })]);
+    return reply(route, [auction('2', '현재 조건', { phase: 'WAITING' })], 'new-cursor');
+  });
+
+  await page.goto('/market?q=검');
+  const request = page.waitForRequest(req => filters(req.url()).cursor === 'old-cursor');
+  const response = page.waitForResponse(res => filters(res.url()).cursor === 'old-cursor');
+  const more = page.getByRole('button', { name: '더 보기', exact: true });
+  try {
+    await more.click();
+    await request;
+    await page.getByRole('combobox').selectOption('WAITING');
+    await expect(listNames(page)).toHaveText(['현재 조건']);
+  } finally {
+    oldPage.resolve();
+  }
+  await (await response).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(listNames(page)).toHaveText(['현재 조건']);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(more).toBeEnabled();
+  await more.click();
+  await expect(listNames(page)).toHaveText(['현재 조건', '현재 조건의 다음 경매']);
+});
+
+test('첫 조회의 503 Retry-After 동안 같은 필터 요청을 막고 사용자가 재시도할 수 있게 한다', async ({ page }) => {
+  await pauseClock(page);
+  const requests = [];
+  let unavailable = true;
+  await page.route(auctionPath, route => {
+    requests.push(filters(route.request().url()));
+    return unavailable
+      ? route.fulfill({ status: 503, headers: { 'Retry-After': '1' } })
+      : reply(route, [auction('1', '복구된 경매', { phase: 'WAITING' })]);
+  });
+
+  await page.goto('/market?q=검&phase=WAITING');
+  await expect(page.getByRole('alert')).toHaveText('경매 목록을 불러오지 못했습니다.');
+  const initialRequests = requests.length;
+  expect(requests).toEqual(Array.from({ length: initialRequests }, () => ({ phase: 'WAITING', q: '검' })));
+  const retry = page.getByRole('button', { name: '다시 시도', exact: true });
+  await expect(retry).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await page.clock.runFor(999);
+  await expect(retry).toBeDisabled();
+  expect(requests).toHaveLength(initialRequests);
+
+  await page.clock.runFor(1);
+  await expect(retry).toBeEnabled();
+  expect(requests).toHaveLength(initialRequests);
+  unavailable = false;
+  await retry.click();
+  await expect(listNames(page)).toHaveText(['복구된 경매']);
+  expect(requests.slice(initialRequests)).toEqual([{ phase: 'WAITING', q: '검' }]);
+});
+
+test('재시도 대기 중 필터를 바꾸면 새 조건의 첫 페이지를 조회한다', async ({ page }) => {
+  await pauseClock(page);
+  const requests = [];
+  await page.route(auctionPath, route => {
+    const query = filters(route.request().url());
+    requests.push(query);
+    if (query.cursor === 'old-cursor') return route.fulfill({ status: 503, headers: { 'Retry-After': '1' } });
+    return query.phase === 'BIDDING'
+      ? reply(route, [auction('1', '이전 조건')], 'old-cursor')
+      : reply(route, [auction('2', '새 필터 결과', { phase: 'SOLD' })]);
+  });
+
+  await page.goto('/market?q=검');
+  await expect(listNames(page)).toHaveText(['이전 조건']);
+  const firstPageRequests = requests.length;
+  await page.getByRole('button', { name: '더 보기' }).click();
+  await expect(page.getByRole('button', { name: '다시 시도' })).toBeDisabled();
+  await expect(listNames(page)).toHaveText(['이전 조건']);
+
+  await page.getByRole('combobox').selectOption('SOLD');
+  await expect(listNames(page)).toHaveText(['새 필터 결과']);
+  await page.clock.runFor(1_000);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(requests.slice(firstPageRequests)).toEqual([
+    { phase: 'BIDDING', q: '검', cursor: 'old-cursor' },
+    { phase: 'SOLD', q: '검' },
+  ]);
+});
+
+test('다른 필터를 거쳐 돌아와도 원래 조건의 Retry-After를 지킨다', async ({ page }) => {
+  await pauseClock(page);
+  const biddingRequests = [];
+  let unavailable = true;
+  await page.route(auctionPath, route => {
+    const query = filters(route.request().url());
+    if (query.phase === 'WAITING') {
+      return reply(route, [auction('1', '새 필터 결과', { phase: 'WAITING' })]);
+    }
+    biddingRequests.push(query);
+    return unavailable
+      ? route.fulfill({ status: 503, headers: { 'Retry-After': '1' } })
+      : reply(route, [auction('2', '복구된 경매')]);
+  });
+
+  await page.goto('/market?q=iron');
+  const retry = page.getByRole('button', { name: '다시 시도', exact: true });
+  const phase = page.getByRole('combobox', { name: '경매 단계' });
+  await expect(retry).toBeDisabled();
+  const initialRequests = biddingRequests.length;
+
+  await page.clock.runFor(300);
+  await phase.selectOption('WAITING');
+  await expect(listNames(page)).toHaveText(['새 필터 결과']);
+
+  await page.clock.runFor(300);
+  const waitingNotice = page.getByText('잠시 후 다시 시도할 수 있습니다.', { exact: true });
+  await phase.selectOption('BIDDING');
+  await expect(waitingNotice).toBeVisible();
+  await expect(retry).toBeDisabled();
+  expect(biddingRequests).toHaveLength(initialRequests);
+  await page.clock.runFor(399);
+  await expect(retry).toBeDisabled();
+  expect(biddingRequests).toHaveLength(initialRequests);
+
+  await page.clock.runFor(1);
+  await expect(retry).toBeEnabled();
+  expect(biddingRequests).toHaveLength(initialRequests);
+  unavailable = false;
+  await retry.click();
+  await expect(listNames(page)).toHaveText(['복구된 경매']);
+  expect(biddingRequests.slice(initialRequests)).toEqual([{ phase: 'BIDDING', q: 'iron' }]);
 });
 
 test('첫 조회 오류를 재시도하고 기본·필터 빈 목록 안내를 표시한다', async ({ page }) => {

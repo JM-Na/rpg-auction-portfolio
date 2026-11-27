@@ -61,11 +61,24 @@ export function AuctionMarket() {
   const [filters, setFilters] = useState(readFilters);
   const [draft, setDraft] = useState(filters.q);
   const [view, setView] = useState<MarketView>({ status: 'loading' });
+  const [retryBlocked, setRetryBlocked] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const activeFilterKey = useRef<string | null>(null);
+  const retryTimers = useRef(new Map<string, number>());
 
   const load = useCallback(async (criteria: Filters, cursor: string | null = null) => {
-    if (cursor !== null && pending.current) return;
+    const filterKey = filterParams(criteria).toString();
+    const waiting = retryTimers.current.has(filterKey);
+    if ((waiting && activeFilterKey.current === filterKey) || (cursor !== null && pending.current)) return;
     pending.current?.abort();
+    activeFilterKey.current = filterKey;
+    setRetryBlocked(waiting);
+    // 다른 조건을 둘러보고 돌아와도 이 조건에 적용된 대기 시간은 유지한다.
+    if (waiting) {
+      pending.current = null;
+      setView({ status: 'error' });
+      return;
+    }
     const controller = new AbortController();
     pending.current = controller;
 
@@ -84,9 +97,23 @@ export function AuctionMarket() {
       }));
     } catch (error) {
       if (controller.signal.aborted) return;
-      const invalidCursor = error instanceof AuctionQueryError && error.invalidCursor;
+      const failure = error instanceof AuctionQueryError ? error : null;
+      if (failure && failure.retrySeconds > 0) {
+        const retryAt = Date.now() + failure.retrySeconds * 1_000;
+        function releaseRetry() {
+          const remaining = retryAt - Date.now();
+          if (remaining > 0) {
+            retryTimers.current.set(filterKey, window.setTimeout(releaseRetry, Math.min(remaining, 2_147_483_647)));
+            return;
+          }
+          retryTimers.current.delete(filterKey);
+          if (activeFilterKey.current === filterKey) setRetryBlocked(false);
+        }
+        setRetryBlocked(true);
+        releaseRetry();
+      }
       setView(previous => cursor !== null && previous.status === 'ready'
-        ? { ...previous, more: invalidCursor ? 'invalid-cursor' : 'error' }
+        ? { ...previous, more: failure?.invalidCursor ? 'invalid-cursor' : 'error' }
         : { status: 'error' });
     } finally {
       if (pending.current === controller) pending.current = null;
@@ -113,6 +140,9 @@ export function AuctionMarket() {
       window.removeEventListener('pageshow', restoreCachedPage);
       pending.current?.abort();
       pending.current = null;
+      activeFilterKey.current = null;
+      for (const timer of retryTimers.current.values()) window.clearTimeout(timer);
+      retryTimers.current.clear();
     };
   }, [load]);
 
@@ -172,7 +202,7 @@ export function AuctionMarket() {
         {view.status === 'error' && (
           <div className="market-message">
             <p role="alert">경매 목록을 불러오지 못했습니다.</p>
-            <button type="button" onClick={() => void load(filters)}>다시 시도</button>
+            <button type="button" disabled={retryBlocked} onClick={() => void load(filters)}>다시 시도</button>
           </div>
         )}
         {view.status === 'ready' && (view.items.length > 0 ? <AuctionResults items={view.items} filters={filters} /> : (
@@ -182,6 +212,7 @@ export function AuctionMarket() {
           </div>
         ))}
 
+        {retryBlocked && <p role="status">잠시 후 다시 시도할 수 있습니다.</p>}
         {view.status === 'ready' && view.cursor !== null && (
           <div className="market-pagination">
             {view.more === 'error' && <p role="alert">다음 경매를 불러오지 못했습니다.</p>}
@@ -191,7 +222,7 @@ export function AuctionMarket() {
                 <button type="button" onClick={() => void load(filters)}>첫 페이지부터 다시 조회</button>
               </>
             ) : (
-              <button type="button" disabled={view.more === 'loading'} onClick={() => void load(filters, view.cursor)}>
+              <button type="button" disabled={view.more === 'loading' || retryBlocked} onClick={() => void load(filters, view.cursor)}>
                 {view.more === 'loading' ? '불러오는 중' : view.more === 'error' ? '다시 시도' : '더 보기'}
               </button>
             )}
