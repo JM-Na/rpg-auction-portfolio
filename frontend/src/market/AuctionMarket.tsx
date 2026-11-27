@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuctionHeading, AuctionItemArt } from './AuctionArsenal';
 import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
 import {
   AuctionQueryError, defaultFilters, fetchAuctionPage, filterParams, phases, readFilters,
@@ -42,8 +43,10 @@ function AuctionResults({ items, filters }: { items: Auction[]; filters: Filters
     <ul className="market-results" aria-label="경매 결과">
       {items.map(auction => (
         <li className="market-row" key={auction.auctionId}>
+          <AuctionItemArt itemName={auction.itemName} />
           <div className="market-item">
             <h2><a href={`/market/${auction.auctionId}?${search}`}>{auction.itemName}</a></h2>
+            <span className="arsenal-lot-number">경매 #{auction.auctionId}</span>
             <span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span>
           </div>
           <div className="market-time"><AuctionTiming auction={auction} now={now} /></div>
@@ -163,13 +166,8 @@ export function AuctionMarket() {
   const filtered = filters.q !== '' || filters.phase !== defaultFilters.phase;
 
   return (
-    <main className="market auction-market">
-      <header className="market-heading">
-        <div className="market-heading-content">
-          <span className="market-brand">RPG 경매장</span>
-          <h1>경매 목록</h1>
-        </div>
-      </header>
+    <main className="market auction-market auction-arsenal">
+      <AuctionHeading title="경매 목록" />
       <div className="market-content">
         <nav className="market-links" aria-label="내 경매 메뉴">
           <a className="market-back" href={inventoryPath}>내 인벤토리</a>

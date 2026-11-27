@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type Ref } from 'react';
 import { clearPendingCancellations } from '../account/pendingCancellation';
 import { clearPendingRegistrations } from '../account/pendingRegistration';
 import { DetailSession, useDetailSession } from '../auth/DetailSession';
+import { AuctionHeading, AuctionItemArt } from './AuctionArsenal';
 import { AuctionBid } from './AuctionBid';
 import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
 import { AuctionDetailQueryError, fetchAuctionDetail, filterParams, phases, readFilters,
@@ -38,17 +39,17 @@ function Countdown({ endsAt }: { endsAt: string }) {
   return <time dateTime={endsAt}>{remainingTime(Date.parse(endsAt) - now)}</time>;
 }
 
-function AuctionSummary({ auction }: { auction: AuctionDetail }) {
+function AuctionSummary({ auction, phaseRef }: { auction: AuctionDetail; phaseRef: Ref<HTMLDivElement> }) {
   return (
     <dl className="market-detail-facts auction-detail-summary">
-      <div className="auction-detail-phase">
+      <div className="auction-detail-phase" ref={phaseRef} tabIndex={-1}>
         <dt>경매 단계</dt>
         <dd aria-live="polite"><span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span></dd>
       </div>
-      <div><dt>시작가</dt><dd>{goldFormat.format(auction.startingBidGold)} Gold</dd></div>
+      <div><dt>시작가</dt><dd className="arsenal-detail-summary-price">{goldFormat.format(auction.startingBidGold)} Gold</dd></div>
       <div>
         <dt>{auction.phase === 'SOLD' ? '낙찰가' : '최고가'}</dt>
-        <dd>{auction.highestBidGold === null ? '아직 입찰 없음' : `${goldFormat.format(auction.highestBidGold)} Gold`}</dd>
+        <dd className={auction.highestBidGold === null ? undefined : 'arsenal-detail-summary-price'}>{auction.highestBidGold === null ? '아직 입찰 없음' : `${goldFormat.format(auction.highestBidGold)} Gold`}</dd>
       </div>
       {auction.phase === 'WAITING' && (
         <div><dt>입찰 시작 시각</dt><dd><DisplayTime value={auction.startsAt} /></dd></div>
@@ -95,6 +96,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
   const bidRetryDeadlines = useRef(new Map<string, number>());
   const currentAuction = useRef<AuctionDetail | null>(null);
   const checkedBoundary = useRef<string | null>(null);
+  const phaseRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (replace = false) => {
     if (auctionId === null || queryRetryTimer.current !== null || (pending.current && !replace)) return null;
@@ -203,13 +205,8 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
   }
 
   return (
-    <main className="market market-detail">
-      <header className="market-heading">
-        <div className="market-heading-content">
-          <span className="market-brand">RPG 경매장</span>
-          <h1>{auction?.itemName ?? '경매 상세'}</h1>
-        </div>
-      </header>
+    <main className="market market-detail auction-arsenal">
+      <AuctionHeading title={auction?.itemName ?? '경매 상세'} />
       <div className="market-content">
         <div className="market-detail-nav">
           <a className="market-back" href={marketHref()}>목록으로</a>
@@ -222,28 +219,34 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
         {view.status === 'missing' && <p className="market-message" role="alert">해당 경매를 찾을 수 없습니다.</p>}
         {auction && (
           <div className="auction-detail-overview">
-            <AuctionSummary auction={auction} />
-            <div className="auction-detail-actions">
-              <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)}
-                status={sessionStatus} onRefresh={() => refreshSession()} onLogout={() => {
-                  try {
-                    clearPendingBids();
-                    clearPendingRegistrations();
-                    clearPendingCancellations();
-                  } catch {
-                    setLogoutCleanupFailed(true);
-                  }
-                  bidRetryDeadlines.current.clear();
-                  setAccountChangedNotice(false);
-                  expire();
-                }} />
-              <AuctionBid key={scope.id} auction={auction} auctionRefreshFailed={refresh === 'failed'}
-                auctionRetryBlocked={queryRetryBlocked}
-                canStartBid={canStartBid} confirmBidPhase={confirmBidPhase}
-                signedIn={sessionStatus === 'authenticated'} sessionSignal={scope.controller.signal}
-                retryDeadlines={bidRetryDeadlines.current}
-                ownsMember={ownsMember} onMemberVerified={onBidMemberVerified} onAccountChanged={onBidAccountChanged}
-                onAuctionRefresh={() => load(true)} onSessionExpired={onBidSessionExpired} />
+            <figure className="arsenal-appraisal">
+              <AuctionItemArt itemName={auction.itemName} large />
+              <figcaption className="arsenal-lot-number">경매 #{auction.auctionId}</figcaption>
+            </figure>
+            <div className="arsenal-detail-panel">
+              <AuctionSummary auction={auction} phaseRef={phaseRef} />
+              <div className="auction-detail-actions">
+                <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)}
+                  status={sessionStatus} onRefresh={() => refreshSession()} onLogout={() => {
+                    try {
+                      clearPendingBids();
+                      clearPendingRegistrations();
+                      clearPendingCancellations();
+                    } catch {
+                      setLogoutCleanupFailed(true);
+                    }
+                    bidRetryDeadlines.current.clear();
+                    setAccountChangedNotice(false);
+                    expire();
+                  }} />
+                <AuctionBid key={scope.id} auction={auction} auctionRefreshFailed={refresh === 'failed'}
+                  auctionRetryBlocked={queryRetryBlocked}
+                  canStartBid={canStartBid} confirmBidPhase={confirmBidPhase}
+                  signedIn={sessionStatus === 'authenticated'} sessionSignal={scope.controller.signal}
+                  retryDeadlines={bidRetryDeadlines.current}
+                  ownsMember={ownsMember} onMemberVerified={onBidMemberVerified} onAccountChanged={onBidAccountChanged}
+                  onAuctionRefresh={() => load(true)} onSessionExpired={onBidSessionExpired} phaseRef={phaseRef} />
+              </div>
             </div>
           </div>
         )}

@@ -1,0 +1,413 @@
+@font-face {
+  font-family: "Do Hyeon";
+  src: url("../assets/arsenal/do-hyeon.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Arsenal Sans KR";
+  src: url("../assets/arsenal/ibm-plex-sans-kr.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Barlow Condensed";
+  src: url("../assets/arsenal/barlow-condensed-semibold.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
+.market.auction-arsenal {
+  --ink: #eee9da;
+  --muted: #c1bfb0;
+  --surface: #272b2d;
+  --line: #77786b;
+  --forest: #d9c7a4;
+  --accent: #f2c798;
+  --display-font: "Do Hyeon", "Arsenal Sans KR", system-ui, sans-serif;
+  --price-font: "Barlow Condensed", "Arsenal Sans KR", system-ui, sans-serif;
+  --scale: url("../assets/arsenal/iron-scale.webp");
+  --copper: url("../assets/arsenal/oxidized-copper.webp");
+  --edge: url("../assets/arsenal/brushed-edge.webp");
+  --iron: url("../assets/arsenal/hammered-iron.webp");
+  --plate: linear-gradient(110deg, #13171929, #14181996), var(--scale) center / 450px repeat;
+  --iron-trim: inset 0 0 0 2px #1b1f20, inset 0 0 0 3px #77786b;
+  min-height: 100svh;
+  background: linear-gradient(180deg, #11151666, #0d0f10a8),
+    url("../assets/arsenal/iron-wall.webp") center top / 576px 360px #191b1c;
+  color-scheme: dark;
+  font-family: "Arsenal Sans KR", system-ui, "Malgun Gothic", sans-serif;
+}
+
+.auction-arsenal .market-heading {
+  border-bottom: 3px solid #999688;
+  background: linear-gradient(90deg, #161a1b80, #181b1c66 45%, #161a1b1e),
+    url("../assets/arsenal/iron-arches.svg") right center / auto 115% no-repeat,
+    var(--iron) center / 550px #262a2b;
+  box-shadow: 0 1px #151819, 0 4px #4a4c46, 0 8px 24px #080809a6;
+}
+
+.auction-arsenal .market-heading-content,
+.auction-arsenal .market-content {
+  width: min(100%, 76rem);
+  padding-inline: clamp(1rem, 4vw, 2.75rem);
+}
+
+.auction-arsenal .market-heading-content {
+  display: flex;
+  align-items: center;
+  gap: clamp(0.75rem, 3vw, 1.5rem);
+  padding-block: clamp(1.35rem, 4vw, 2.25rem);
+}
+
+.arsenal-crest {
+  flex-shrink: 0;
+  width: clamp(2.3rem, 5vw, 3.25rem);
+  height: auto;
+  filter: drop-shadow(2px 3px 2px #080909);
+}
+
+.auction-arsenal .market-brand {
+  color: #e0c098;
+  font-size: 0.8rem;
+  letter-spacing: 0.08em;
+}
+
+.auction-arsenal h1,
+.auction-arsenal h2,
+.auction-arsenal .market-primary {
+  font-family: var(--display-font);
+  font-weight: 400;
+  text-shadow: 0 2px #131618;
+}
+
+.auction-arsenal h1 {
+  margin: 0;
+  font-size: clamp(2rem, 5vw, 3.25rem);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.auction-arsenal .market-links {
+  margin-block-end: 1rem;
+}
+
+.auction-arsenal .market-links a,
+.auction-arsenal .market-detail-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: 0.85rem;
+  border: 1px solid #737367;
+  background: var(--plate) #222627;
+  text-decoration: none;
+}
+
+.auction-arsenal .market-links a:hover,
+.auction-arsenal .market-detail-nav a:hover {
+  border-color: var(--accent);
+  text-decoration: underline;
+}
+
+.auction-arsenal .market-filters,
+.auction-arsenal .market-results,
+.auction-arsenal .market-message,
+.auction-arsenal .market-detail-facts,
+.auction-arsenal .auction-detail-overview,
+.auction-arsenal .auction-bid-dialog {
+  border-color: var(--line);
+  border-radius: 0;
+  background: var(--plate) var(--surface);
+  box-shadow: var(--iron-trim);
+}
+
+.auction-arsenal input,
+.auction-arsenal select,
+.auction-arsenal button {
+  border-color: var(--line);
+  border-radius: 0.125rem;
+  background: #171b1c;
+  color: var(--ink);
+}
+
+.auction-arsenal input[aria-invalid="true"] {
+  border-color: #f4a28e;
+}
+
+.auction-arsenal button:enabled:hover {
+  background: #3b3e39;
+}
+
+.auction-arsenal button.market-primary {
+  border-color: #bb956e;
+  background: linear-gradient(#8e513530, #381e1ccc), var(--copper) center / 220px #623527;
+  box-shadow: inset 0 0 0 2px #5c372b, inset 0 0 0 3px #b27e61;
+  color: #fff0d8;
+}
+
+.auction-arsenal button.market-primary:enabled:hover {
+  background: linear-gradient(#c7885b36, #542c22bc), var(--copper) center / 220px #744331;
+}
+
+.auction-arsenal button:disabled {
+  box-shadow: none;
+  background: #303334;
+  color: #aaa99b;
+}
+
+.auction-arsenal :focus-visible {
+  outline: 2px solid #ffd5a1;
+  outline-offset: 2px;
+}
+
+.auction-arsenal [tabindex="-1"]:focus {
+  outline: 2px solid #ffd5a1;
+  outline-offset: 2px;
+}
+
+.auction-arsenal .market-results {
+  padding: 3px;
+  overflow: visible;
+}
+
+.auction-arsenal .market-row {
+  position: relative;
+  grid-template-columns: 4.5rem minmax(0, 1fr) minmax(7rem, 11rem) minmax(7rem, 11rem);
+  min-width: 0;
+  padding: 0.75rem 1rem;
+  background: linear-gradient(110deg, #ffffff07, #00000026), var(--scale) left center / 390px #282c2d;
+}
+
+.auction-arsenal .market-row + .market-row {
+  border-top-color: #68695e;
+}
+
+.auction-arsenal .market-row:hover,
+.auction-arsenal .market-row:focus-within {
+  background: linear-gradient(100deg, #4c251b66, #1c1716bd), var(--copper) left center / 440px #493025;
+  box-shadow: inset 3px 0 #d6956f;
+}
+
+.auction-arsenal .market-item h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.auction-arsenal .market-item a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.auction-arsenal .market-item a::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.auction-arsenal .market-item a:hover {
+  text-decoration: underline;
+}
+
+.arsenal-lot-number {
+  display: inline-block;
+  margin-inline-end: 0.55rem;
+  color: #c8bbab;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.auction-arsenal .market-phase {
+  border: 1px solid #77786b;
+  border-radius: 0;
+  background: #1e2224;
+  color: #e2dfd0;
+}
+
+.auction-arsenal .market-phase[data-phase="BIDDING"] {
+  border-color: #92745a;
+  color: #ffd5a7;
+}
+
+.auction-arsenal .market-phase[data-phase="WAITING"],
+.auction-arsenal .market-phase[data-phase="PENDING_SETTLEMENT"] {
+  border-color: #8b7953;
+  color: #eee0aa;
+}
+
+.auction-arsenal .market-price strong,
+.auction-arsenal .arsenal-detail-summary-price,
+.auction-arsenal .auction-bid-prices strong,
+.auction-arsenal #bid-amount {
+  color: var(--accent);
+  font-family: var(--price-font);
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.auction-arsenal .market-price small {
+  color: var(--muted);
+  font: 0.8rem "Arsenal Sans KR", system-ui, sans-serif;
+}
+
+.arsenal-art {
+  display: grid;
+  aspect-ratio: 4 / 3;
+  place-items: center;
+  min-width: 0;
+  border: 1px solid #8d8f7f;
+  background: radial-gradient(ellipse, #e8e4bc14, #090d0fc4),
+    url("../assets/arsenal/display-lining.webp") center / 390px #29302e;
+  box-shadow: inset 0 0 0 2px #202625;
+}
+
+.arsenal-art img {
+  width: 90%;
+  height: 90%;
+  object-fit: contain;
+  filter: drop-shadow(2px 4px 2px #090b0b9c);
+}
+
+.arsenal-art .arsenal-placeholder {
+  width: 36%;
+  height: 68%;
+  opacity: 0.74;
+}
+
+.auction-arsenal .auction-detail-overview {
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(1rem, 4vw, 2rem);
+}
+
+.arsenal-appraisal {
+  min-width: 0;
+  margin: 0;
+}
+
+.arsenal-appraisal figcaption {
+  margin-block: 0.5rem 0;
+}
+
+.arsenal-art-large {
+  aspect-ratio: 2 / 1;
+  border: 3px solid #a39f8b;
+  border-image: var(--edge) 24 stretch;
+  background: radial-gradient(ellipse, #ebddc416, #090d0fbf),
+    url("../assets/arsenal/appraisal-seal.svg") center / auto 88% no-repeat,
+    url("../assets/arsenal/display-lining.webp") center / 530px #27312e;
+  box-shadow: inset 0 0 0 2px #151a1b, 0 0 0 1px #111617;
+}
+
+.auction-arsenal .auction-detail-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.auction-arsenal .auction-detail-summary dd {
+  overflow-wrap: anywhere;
+}
+
+.auction-arsenal .auction-detail-actions {
+  border-top: 1px solid var(--line);
+  margin-block-start: 1.25rem;
+  padding-block-start: 1rem;
+}
+
+.auction-arsenal .auction-bid-dialog::backdrop {
+  background: #090b0dda;
+}
+
+.auction-arsenal .auction-bid-dialog h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.75rem;
+}
+
+.arsenal-bid-item {
+  display: grid;
+  grid-template-columns: 3.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-end: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.auction-arsenal .auction-bid-prices {
+  border-block: 1px solid var(--line);
+  padding: 0.65rem 0;
+}
+
+.auction-arsenal .auction-bid-prices strong {
+  margin-inline-start: 0.3rem;
+}
+
+.auction-arsenal .auction-bid-dialog [role="alert"],
+.auction-arsenal #bid-amount-error {
+  color: #ffc0ab;
+}
+
+@media (max-width: 43rem) {
+  .auction-arsenal .market-row {
+    grid-template-columns: 3.25rem minmax(0, 1fr) auto;
+    gap: 0.3rem 0.65rem;
+    padding: 0.7rem;
+  }
+
+  .auction-arsenal .market-row .arsenal-art {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+  }
+
+  .auction-arsenal .market-item {
+    display: block;
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .auction-arsenal .market-item h2 {
+    font-size: 1.05rem;
+  }
+
+  .auction-arsenal .market-time {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: start;
+    font-size: 0.78rem;
+  }
+
+  .auction-arsenal .market-price {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+
+  .auction-arsenal .market-price strong {
+    font-size: 1.2rem;
+  }
+
+  .auction-arsenal .auction-detail-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .auction-arsenal .auction-detail-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+}
+
+@media (max-width: 26rem) {
+  .auction-arsenal .market-filters,
+  .auction-arsenal .auction-detail-overview {
+    padding: 0.75rem;
+  }
+
+  .auction-arsenal .market-row {
+    grid-template-columns: 2.65rem minmax(0, 1fr) auto;
+  }
+
+  .auction-arsenal .market-price small {
+    display: block;
+  }
+}

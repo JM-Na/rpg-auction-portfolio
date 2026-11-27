@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { AuthRequestError, checkSession } from '../auth/authApi';
+import { AuctionItemArt } from './AuctionArsenal';
 import { goldFormat } from './auctionPresentation';
 import type { AuctionDetail } from './auctionQuery';
 import { fetchBidCsrf, fetchBidWallet, postBid } from './bidApi';
@@ -32,7 +33,10 @@ function rejection(error: unknown) {
 
 function showDialog(dialog: HTMLDialogElement | null) {
   if (!dialog) return;
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>('[data-bid-initial-focus]')?.focus();
+  }
 
   const viewport = window.visualViewport;
   if (!viewport) return;
@@ -68,16 +72,21 @@ type Props = {
   onMemberVerified: (memberId: string, signal: AbortSignal) => void;
   onAccountChanged: () => void;
   onSessionExpired: () => void;
+  phaseRef: RefObject<HTMLDivElement | null>;
 };
 
 type BidRestriction = { memberId: string; action: 'seller' | 'highest'; highestBidGold: number | null };
 
 export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retryDeadlines, auctionRefreshFailed, auctionRetryBlocked,
-  canStartBid, confirmBidPhase, onAuctionRefresh, onMemberVerified, onAccountChanged, onSessionExpired }: Props) {
+  canStartBid, confirmBidPhase, onAuctionRefresh, onMemberVerified, onAccountChanged, onSessionExpired, phaseRef }: Props) {
   const { auctionId, startingBidGold, highestBidGold } = auction;
   const canBid = canStartBid();
   const minimum = highestBidGold === null ? startingBidGold : highestBidGold + 1;
   const sending = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const resultRef = useRef<HTMLParagraphElement>(null);
+  const wasOpen = useRef(false);
+  const dismissed = useRef(false);
   const [open, setOpen] = useState(false);
   const [wallet, setWallet] = useState<Awaited<ReturnType<typeof fetchBidWallet>>>(null);
   const [busy, setBusy] = useState(false);
@@ -142,6 +151,22 @@ export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retry
     return () => window.clearTimeout(timer);
   }, [retryAt]);
 
+  useEffect(() => {
+    if (wasOpen.current && !open) {
+      // 사용자가 닫았을 때는 이전 입찰 안내가 남아 있어도 원래 위치로 돌아간다.
+      const result = dismissed.current ? null : resultRef.current;
+      const trigger = triggerRef.current;
+      (result ?? (trigger && !trigger.disabled ? trigger : phaseRef.current))?.focus();
+    }
+    wasOpen.current = open;
+  }, [open, phaseRef]);
+
+  function dismissBid() {
+    if (sending.current) return;
+    dismissed.current = true;
+    setOpen(false);
+  }
+
   async function openBid() {
     if (!signedIn || sessionSignal.aborted || sending.current) return;
     sending.current = true;
@@ -169,6 +194,7 @@ export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retry
       }
       onMemberVerified(currentWallet.memberId, sessionSignal);
       setWallet(currentWallet);
+      dismissed.current = false;
       setOpen(true);
     } catch (error) {
       if (sessionSignal.aborted) return;
@@ -329,7 +355,7 @@ export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retry
   return (
     <section aria-label="입찰">
       {showTrigger && (
-        <button className="market-primary" type="button" disabled={busy} onClick={() => void openBid()}>
+        <button ref={triggerRef} className="market-primary" type="button" disabled={busy} onClick={() => void openBid()}>
           {recorded ? '미확정 입찰 확인' : '입찰하기'}
         </button>
       )}
@@ -342,26 +368,32 @@ export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retry
       )}
       {accepted !== null && (
         <div>
-          <p role="status">입찰 접수 완료 · {money(accepted)}</p>
+          <p ref={notice ? undefined : resultRef} tabIndex={-1} role="status">입찰 접수 완료 · {money(accepted)}</p>
           <a className="market-back" href={myBidsPath}>내 입찰 내역</a>
         </div>
       )}
-      {!open && notice && <p role="alert">{notice}</p>}
+      {!open && notice && <p ref={resultRef} tabIndex={-1} role="alert">{notice}</p>}
       {open && wallet && (
         <dialog className="market-action-dialog auction-bid-dialog" ref={showDialog} aria-labelledby="bid-title" onCancel={event => {
           event.preventDefault();
-          if (!sending.current) setOpen(false);
+          dismissBid();
         }}>
-          <h2 id="bid-title">{recorded ? '미확정 입찰 확인' : '입찰하기'}</h2>
+          <h2 id="bid-title" tabIndex={-1} data-bid-initial-focus={recorded ? '' : undefined}>
+            {recorded ? '미확정 입찰 확인' : '입찰하기'}
+          </h2>
+          <div className="arsenal-bid-item">
+            <AuctionItemArt itemName={auction.itemName} />
+            <span>{auction.itemName}</span>
+          </div>
           <form className="market-login-form" noValidate onSubmit={submit}>
             <div className="auction-bid-prices">
-              <p>가용 Gold {money(wallet.availableGold)}</p>
-              {!recorded && <p>최소 입찰가 {money(minimum)}</p>}
+              <p>가용 Gold <strong>{money(wallet.availableGold)}</strong></p>
+              {!recorded && <p>최소 입찰가 <strong>{money(minimum)}</strong></p>}
             </div>
             {recorded ? <p>원래 입찰 금액 {money(recorded.amount)}</p> : (
               <div>
                 <label htmlFor="bid-amount">입찰 금액</label>
-                <input id="bid-amount" inputMode="numeric" value={amount} readOnly={busy}
+                <input id="bid-amount" inputMode="numeric" data-bid-initial-focus value={amount} readOnly={busy}
                   aria-invalid={Boolean(amountError)} aria-describedby={amountError ? 'bid-amount-error' : undefined}
                   onChange={event => { setAmount(event.target.value); setAmountError(''); }} />
               </div>
@@ -386,7 +418,7 @@ export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retry
                 disabled={busy || retryAt !== null || (!recorded && (!newBidAvailable || blocked))}>
                 {busy ? '제출 중' : recorded ? '같은 요청으로 다시 제출' : '입찰 제출'}
               </button>
-              <button type="button" disabled={busy} onClick={() => setOpen(false)}>닫기</button>
+              <button type="button" disabled={busy} onClick={dismissBid}>닫기</button>
             </div>
           </form>
         </dialog>

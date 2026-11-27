@@ -208,6 +208,43 @@ test('입찰 응답 전에 세션이 바뀌면 이전 성공 안내를 표시하
   expect(state.posts).toHaveLength(1);
 });
 
+test('입찰 모달의 금액에 초점을 두고 닫을 때 시작 버튼이나 경매 단계로 돌아간다', async ({ page }) => {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  const state = await setup(page, now);
+  await page.goto(path);
+
+  const open = button(page, '입찰하기');
+  const dialog = page.getByRole('dialog');
+  await expect(open).toBeVisible();
+  await open.focus();
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByLabel('입찰 금액')).toBeFocused();
+
+  await page.keyboard.press('Tab');
+  await expect(button(dialog, '입찰 제출')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.getByLabel('입찰 금액')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+
+  await page.keyboard.press('Space');
+  await expect(dialog.getByLabel('입찰 금액')).toBeFocused();
+  await button(dialog, '닫기').click();
+  await expect(open).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByLabel('입찰 금액')).toBeFocused();
+  state.phase = 'PENDING_SETTLEMENT';
+  await page.clock.fastForward(60_001);
+  await expect(page.locator('[data-phase="PENDING_SETTLEMENT"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.auction-detail-phase')).toBeFocused();
+  expect(state.posts).toHaveLength(0);
+});
+
 test('좁고 짧은 화면에서 입찰 모달을 화면 안에 두고 오류와 닫기까지 스크롤할 수 있다', async ({ page }) => {
   const viewport = { width: 320, height: 350 };
   await page.setViewportSize(viewport);
@@ -308,7 +345,19 @@ test('입찰 성공 안내의 링크로 내역을 열고 접수한 입찰을 확
   await expect(page.getByRole('link', { name: '내 입찰 내역' })).toHaveCount(0);
   await enterBid(page);
   await button(page, '입찰 제출').click();
-  await expect(page.getByRole('status').getByText('입찰 접수 완료 · 350 Gold')).toBeVisible();
+  await expect(page.getByRole('status').getByText('입찰 접수 완료 · 350 Gold')).toBeFocused();
+  const open = button(page, '입찰하기');
+  const dialog = page.getByRole('dialog');
+  await open.click();
+  await expect(dialog.getByLabel('입찰 금액')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(open).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByLabel('입찰 금액')).toBeFocused();
+  await button(dialog, '닫기').click();
+  await expect(open).toBeFocused();
+  await expect(page.getByText('입찰 접수 완료 · 350 Gold')).toBeVisible();
   await page.getByRole('link', { name: '내 입찰 내역' }).click();
   await expect(page).toHaveURL('/account/bids');
   await expect(page.getByRole('listitem')).toHaveText(/경매 #42.*350 Gold/);
