@@ -90,15 +90,20 @@ npm --prefix frontend run test:staging-https -- "$release_dir"
 전환 전에 현재 릴리스 경로를 기록하고 스테이징 DB를 별도 파일에 백업한다. 새 버전의 `app.jar`와 `web/index.html`을 준비하고, 이전 앱이 새 스키마에서도 동작하는지 확인한다.
 
 ```bash
-backup=$(mktemp "$staging_dir/pre-release.XXXXXX.dump")
-staging exec -T db pg_dump -U rpg_auction_staging -d rpg_auction_staging -Fc > "$backup"
+export RPG_STAGING_DB_ENV_FILE="$staging_dir/db.env"
+source_project=rpg-auction-staging
+backup=$(bash scripts/staging-db-backup.sh backup "$source_project" "$staging_dir/backups")
 ```
+
+명령이 성공하면 `backup`에 완료 백업의 경로가 저장된다. `archive.dump`와 `gold-and-items.json`은 동일한 PostgreSQL 읽기 스냅샷을 사용한다. 덤프를 끝까지 읽어 검증하고 두 파일의 SHA-256을 만든 뒤 같은 파일 시스템에서 임시 디렉터리를 `backup-*`로 이름을 바꾼다. 실패하면 임시 파일을 정리한다. 중단 뒤 남은 `.partial.*`는 복원 대상으로 사용하지 않는다. [pg_dump의 스냅샷 옵션](https://www.postgresql.org/docs/17/app-pgdump.html) · [이슈 #121](https://github.com/JM-Na/rpg-auction/issues/121)
 
 백업이 성공하면 새 릴리스를 지정하고 전환한다.
 
 ```bash
 export RPG_STAGING_RELEASE_DIR="$staging_dir/releases/<다음-릴리스-SHA>"
-test -s "$RPG_STAGING_RELEASE_DIR/app.jar" &&
+test -n "${backup:-}" &&
+  (cd -- "$backup" && sha256sum --check SHA256SUMS) &&
+  test -s "$RPG_STAGING_RELEASE_DIR/app.jar" &&
   test -s "$RPG_STAGING_RELEASE_DIR/web/index.html" &&
   staging config --quiet &&
   staging stop web &&
@@ -131,62 +136,37 @@ npm --prefix frontend run test:staging-release -- \
 
 ## PostgreSQL 백업 복원 리허설
 
-같은 릴리스의 Spring JAR와 프론트 빌드를 사용해 백업을 별도 Compose 프로젝트의 빈 PostgreSQL 볼륨에 복원한다. 원본은 둔 채 판매자·낙찰자의 정산 완료 거래 한 건을 고르고, 낙찰가·확정 시각·입찰 내역, 두 계정의 가용·예약·총 Gold, 낙찰 아이템의 ID와 소유자를 기록한다. [이슈 #112](https://github.com/JM-Na/rpg-auction/issues/112)
+같은 릴리스의 Spring JAR와 프론트 빌드를 사용해 완료 백업을 별도 Compose 프로젝트의 새 PostgreSQL 볼륨에 복원한다. 원본은 둔 채 판매자·낙찰자의 정산 완료 거래 한 건을 고르고, 낙찰가·확정 시각·입찰 내역, 두 계정의 가용·예약·총 Gold, 낙찰 아이템의 ID와 소유자를 기록한다. [이슈 #112](https://github.com/JM-Na/rpg-auction/issues/112)
 
-[첫 실행](#첫-실행)의 릴리스 경로, TLS 경로, `staging()`을 준비한다. `source_project`에 실행 중인 원본의 Compose 프로젝트 이름을 지정하고, `restore_port`는 원본과 다른 빈 루프백 포트로 지정한다. 복원 대상에서는 DB만 먼저 기동한다.
+[첫 실행](#첫-실행)의 릴리스·TLS 경로와 `staging()`을 준비한다. `RPG_STAGING_DB_ENV_FILE`, `source_project`, 완료된 `backup` 경로는 [릴리스 전환과 복귀](#릴리스-전환과-복귀)에서 준비한다. `restore_port`에는 원본과 다른 빈 루프백 포트를 지정한다.
 
 ```bash
 (
   set -euo pipefail
   : "${source_project:?원본 Compose 프로젝트 이름을 지정하세요}"
+  : "${backup:?완료 백업 디렉터리를 지정하세요}"
   restore_project="rpg-auction-restore-$(date -u +%Y%m%d%H%M%S)-$$"
-  test "$source_project" != "$restore_project"
   restore_port="${restore_port:-18444}"
-  archive=$(umask 077 && mktemp "$staging_dir/restore.XXXXXX.dump")
-  db_name=rpg_auction_staging
   printf '복원 프로젝트 %s\n' "$restore_project"
 
-  source_staging() {
-    staging -p "$source_project" "$@"
-  }
   restore_staging() {
     RPG_STAGING_HTTPS_PORT="$restore_port" staging -p "$restore_project" "$@"
   }
-  volume_name() {
-    docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$1"
-  }
 
-  source_db=$(source_staging ps -q db)
-  test -n "$source_db"
-  source_volume=$(volume_name "$source_db")
-  test -n "$source_volume"
-  if ! source_staging exec -T db pg_dump -Fc -U "$db_name" -d "$db_name" > "$archive" ||
-    [ ! -s "$archive" ]; then
-    rm -f -- "$archive"
-    printf '백업 생성에 실패했습니다.\n' >&2
-    exit 1
-  fi
-  printf '백업 파일 %s\n' "$archive"
-
-  restore_staging up -d --wait db
-  restore_db=$(restore_staging ps -q db)
-  test -n "$restore_db"
-  test "$source_db" != "$restore_db"
-  restore_volume=$(volume_name "$restore_db")
-  test "$restore_volume" = "${restore_project}_staging-db"
-  test "$source_volume" != "$restore_volume"
-  public_tables=$(restore_staging exec -T db psql -XAtq -v ON_ERROR_STOP=1 \
-    -U "$db_name" -d "$db_name" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
-  test "$public_tables" = 0
-
-  restore_staging exec -T db pg_restore --exit-on-error --single-transaction \
-    -U "$db_name" -d "$db_name" < "$archive"
+  RPG_STAGING_HTTPS_PORT="$restore_port" bash scripts/staging-db-backup.sh restore \
+    "$source_project" "$restore_project" "$backup"
   restore_staging up -d --wait
   curl --noproxy localhost --fail --cacert "$RPG_STAGING_TLS_DIR/cert.pem" \
     "https://localhost:$restore_port/auctions?limit=1"
   restore_staging logs --no-color app
 )
 ```
+
+복원 스크립트는 SHA-256과 아카이브 전체를 읽어 검증한 뒤 Docker 엔진에서 대상 프로젝트 이름으로 잠금을 잡는다. 잠금용 컨테이너는 시작하지 않으며 복원이 끝나면 제거한다. 원본과 다른 빈 스키마에 한 트랜잭션으로 복원하고, 앱을 기동하기 전에 읽기 전용 `REPEATABLE READ` 대사 결과를 백업 보고서와 비교한다.
+
+- `outstanding_gold`와 모든 지갑의 가용·예약 Gold 합계가 일치해야 한다. 회원별 예약 잔액은 `OPEN` 경매에서 그 회원의 현재 최고 입찰을 합한 값과 일치해야 한다.
+- `OPEN` 경매에 보관된 모든 아이템의 소유자는 해당 판매자여야 한다. 마감 시각이 지났어도 정산이 커밋되기 전에는 예약과 보관을 대사에 포함한다.
+- 불일치하면 대사 보고서에 오류를 남기고 0이 아닌 종료 코드로 실패한다. 복원 스크립트가 기동한 대상 서비스만 종료하며 원본 DB·백업과 검증용 볼륨을 보존한다. 이미 복원된 DB에 대사를 다시 실행하려면 `bash scripts/staging-db-backup.sh reconcile "$restore_project"`를 사용한다.
 
 Spring 시작 로그에서 Flyway 검증 결과와 복원된 스키마 버전을 확인한다. 복원 주소를 브라우저에서 열고 판매자와 낙찰자가 각각 기존 계정으로 로그인한다. 판매 목록과 입찰 내역의 거래 결과, 지갑의 세 잔액, 인벤토리의 같은 아이템을 백업 전 기록과 대조한다. 원본의 컨테이너와 볼륨, 기준 거래와 잔액도 다시 확인한다. 검증이 끝났거나 중간에 실패하면 시작할 때 출력된 복원 프로젝트 이름으로 `staging -p <복원 프로젝트 이름> down`을 실행해 대상 서비스만 종료한다. 호스트의 완료된 백업 파일과 검증용 볼륨은 보존한다.
 
@@ -198,7 +178,16 @@ Spring 시작 로그에서 Flyway 검증 결과와 복원된 스키마 버전을
 - 복원된 DB로 Spring이 기동했다. Flyway V1~V7의 적용 이력과 체크섬이 원본과 일치했고, HTTPS 경매 API는 200을 반환했다.
 - 판매자와 낙찰자로 각각 재로그인한 뒤 판매 목록·입찰 내역·지갑·인벤토리 응답이 백업 전과 일치했다. 낙찰가는 500 Gold였고 가용·예약·총 Gold는 판매자 1,500·0·1,500, 낙찰자 500·0·500이었다. 같은 아이템 ID가 낙찰자 인벤토리에 한 건만 표시됐고 DB 소유자도 일치했다.
 - 복원 후 다시 조회한 원본의 컨테이너·볼륨과 거래·지갑·아이템 데이터도 백업 전과 일치했다. 검증 서비스를 종료하고 백업 파일과 두 볼륨을 보존했다.
-- 같은 거래 데이터로 위 스트리밍 명령을 새 검증 프로젝트에서 두 번 실행했다. 정상 경로와 서비스 기동 후 HTTPS 확인을 실패시킨 경로 모두 DB 컨테이너에 덤프가 남지 않았다. 출력된 이름으로 각 복원 서비스만 종료하고 호스트 백업과 볼륨을 보존했다.
+- 같은 거래 데이터로 당시의 스트리밍 복원 절차를 두 번 실행했다. 정상 경로와 서비스 기동 후 HTTPS 확인을 실패시킨 경로 모두 DB 컨테이너에 덤프가 남지 않았다. 출력된 이름으로 각 복원 서비스만 종료하고 호스트 백업과 볼륨을 보존했다.
+
+### 완료 백업과 대사 검증 기록
+
+격리된 로컬 PostgreSQL 17에서 Flyway V1~V7이 적용된 테스트 DB를 별도 볼륨에 복원했다. 전체 3,000 Gold와 가용 2,500·예약 500 Gold, 회원별 예약, `OPEN` 경매 3건의 보관 아이템 소유자가 일치했다. 정산 전 마감 경매의 최고 입찰 200 Gold는 예약에 포함했고, `CLOSED` 경매의 입찰 기록은 제외했다. [이슈 #121](https://github.com/JM-Na/rpg-auction/issues/121)
+
+- 별도 복제본에서 스냅샷 내보내기 후 10 Gold를 발행했다. 복제본은 3,010 Gold를, 그 시점에 진행 중이던 덤프와 대사 보고서 및 새 복원본은 모두 3,000 Gold를 기록했다.
+- 부분 덤프 실패와 끝부분이 잘린 아카이브를 차단했다. 목차를 읽을 수 있고 체크섬을 다시 계산한 잘린 복사본도 전체 읽기 단계에서 거절했다.
+- 다른 대사 보고서를 가진 복사본의 복원은 실패하고 대상 서비스가 종료됐다. 테스트 복원본에 Gold 합계·예약·보관 소유권 불일치를 만든 뒤 각각 보고되는 것을 확인했다. 최초 원본의 대사 결과와 완료 백업의 SHA-256은 검증 전후 동일했다.
+- 서로 다른 경로의 `db.env`를 사용해 같은 Docker 엔진에서 복원을 겹쳐 실행했다. 첫 실행만 대상 DB를 만들었고, 다른 실행의 실패는 첫 복원에 영향을 주지 않았다. 대사 실패 후에도 대상 서비스와 잠금은 정리됐고 검증용 볼륨은 보존됐다.
 
 ## PostgreSQL 클라이언트 의존성 확인
 
