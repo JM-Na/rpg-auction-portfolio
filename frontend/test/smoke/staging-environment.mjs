@@ -11,8 +11,8 @@ import { auctionFixtures, resolveLocalDocker } from './environment.mjs';
 
 const run = promisify(execFile);
 const database = 'rpg_auction_staging';
-const composeFile = fileURLToPath(new URL('../../../deploy/staging/compose.yaml', import.meta.url));
-const logsRoot = fileURLToPath(new URL('../../../.gradle/staging-release-rehearsals/', import.meta.url));
+const defaultComposeFile = fileURLToPath(new URL('../../../deploy/staging/compose.yaml', import.meta.url));
+const gradleDirectory = fileURLToPath(new URL('../../../.gradle/', import.meta.url));
 
 // 같은 초의 mtime과 같은 크기로 기존 Nginx의 ETag 충돌 조건을 만든다.
 const htmlMtime = new Date('2025-01-01T00:00:00Z');
@@ -23,10 +23,11 @@ async function sha256(file) {
   return hash.digest('hex');
 }
 
-async function prepareReleases(previousPath, nextPath, scratch) {
-  assert.notEqual(basename(resolve(previousPath)), basename(resolve(nextPath)), '서로 다른 두 릴리스 SHA가 필요합니다.');
+async function prepareReleases(paths, scratch) {
+  assert.equal(new Set(paths.map(path => basename(resolve(path)))).size, paths.length,
+    '서로 다른 릴리스 SHA가 필요합니다.');
   const releases = [];
-  for (const path of [previousPath, nextPath]) {
+  for (const path of paths) {
     const source = resolve(path);
     const sha = basename(source);
     assert.match(sha, /^[a-f0-9]{40}$/, '릴리스 디렉터리 이름은 전체 커밋 SHA여야 합니다.');
@@ -41,8 +42,7 @@ async function prepareReleases(previousPath, nextPath, scratch) {
     assert.ok(file.isFile() && file.size > 0, '릴리스의 web/index.html이 비어 있거나 일반 파일이 아닙니다.');
     releases.push({ sha, directory, jarHash: await sha256(jar), index, htmlSize: file.size });
   }
-  const [previous, next] = releases;
-  const size = Math.max(previous.htmlSize, next.htmlSize);
+  const size = Math.max(...releases.map(release => release.htmlSize));
   for (const release of releases) {
     if (release.htmlSize < size) await appendFile(release.index, Buffer.alloc(size - release.htmlSize, 32));
     await utimes(release.index, htmlMtime, htmlMtime);
@@ -61,12 +61,65 @@ async function chooseLoopbackPort() {
   return port;
 }
 
-export async function rehearsalDirectory() {
+function readInlineSettings(raw) {
+  try {
+    const settings = JSON.parse(raw);
+    if (settings && typeof settings === 'object' && !Array.isArray(settings)) return settings;
+  } catch {
+    // 설정 원문에 비밀번호가 포함될 수 있어 파서의 오류 메시지를 사용하지 않는다.
+  }
+  throw new Error('SPRING_APPLICATION_JSON은 JSON 객체여야 합니다.');
+}
+
+function flattenInlineSettings(settings, prefix = '') {
+  return Object.entries(settings).flatMap(([key, value]) => {
+    const name = prefix + key;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return flattenInlineSettings(value, name + '.');
+    }
+    return [[name, value]];
+  });
+}
+
+// Spring의 완화된 바인딩에서 같은 속성으로 해석될 수 있는 키는 모두 확인한다.
+function springSettingKey(name) {
+  return name.toLowerCase().replace(/[._-]/g, '');
+}
+
+function verifyDatabaseUrls(app, project) {
+  const environment = app.environment ?? {};
+  const environmentEntries = Object.entries(environment);
+  const inlineSettings = environmentEntries
+    .filter(([name, value]) => springSettingKey(name) === 'springapplicationjson' && value?.trim())
+    .flatMap(([, value]) => flattenInlineSettings(readInlineSettings(value)));
+  const launchOptions = [...(app.entrypoint ?? []), ...(app.command ?? []),
+    environment.JAVA_TOOL_OPTIONS, environment.JDK_JAVA_OPTIONS, environment._JAVA_OPTIONS];
+  // 검증하는 Compose의 DB 연결 설정은 환경 변수와 그 안의 Spring JSON으로 받는다.
+  const directKeys = launchOptions.flatMap(option =>
+    [...(option ?? '').matchAll(/(?:--|-D)([a-z0-9._-]+)(?=[=\s]|$)/gi)].map(match => springSettingKey(match[1])));
+  assert.ok(!directKeys.some(key => ['springapplicationjson', 'springr2dbcurl', 'springflywayurl'].includes(key)),
+    `${project}의 검사에서는 DB 주소·Spring JSON을 Compose 환경 변수에 지정해야 합니다.`);
+
+  for (const [group, scheme] of [['r2dbc', 'r2dbc:postgresql'], ['flyway', 'jdbc:postgresql']]) {
+    const name = `${group.toUpperCase()}_URL`;
+    const url = `${scheme}://db:5432/${database}`;
+    const overrides = environmentEntries.filter(([key]) => springSettingKey(key) === `spring${group}url`);
+    assert.ok(environment[name] === url && overrides.every(([, value]) => value == null || value === url),
+      `${name} 또는 SPRING_${name}의 연결 대상은 ${project}의 검증용 db 서비스여야 합니다.`);
+
+    const jsonOverrides = inlineSettings.filter(([key]) => springSettingKey(key) === `spring${group}url`);
+    assert.ok(jsonOverrides.every(([, value]) => value == null || value === url),
+      `SPRING_APPLICATION_JSON의 spring.${group}.url 연결 대상은 ${project}의 검증용 db 서비스여야 합니다.`);
+  }
+}
+
+export async function stagingLogDirectory(checkOnly) {
+  const logsRoot = join(gradleDirectory, checkOnly ? 'staging-https-checks' : 'staging-release-rehearsals');
   await mkdir(logsRoot, { recursive: true });
   return realpath(await mkdtemp(join(logsRoot, 'run-')));
 }
 
-export async function startStaging(resources, signal, logDirectory, previousPath, nextPath) {
+export async function startStaging(resources, signal, logDirectory, releasePaths, composeFile = defaultComposeFile) {
   const scratch = await realpath(await mkdtemp(join(logDirectory, 'runtime-')));
   assert.equal(dirname(scratch), logDirectory, '이 실행에서 만든 임시 경로만 정리합니다.');
   let retainScratch = false;
@@ -74,7 +127,7 @@ export async function startStaging(resources, signal, logDirectory, previousPath
     if (!retainScratch) await rm(scratch, { recursive: true, force: true });
   });
 
-  const { releases, htmlSize, htmlMtime } = await prepareReleases(previousPath, nextPath, scratch);
+  const { releases, htmlSize, htmlMtime } = await prepareReleases(releasePaths, scratch);
   const docker = await resolveLocalDocker();
   assert.equal((await docker(['version', '--format', '{{.Server.Os}}'])).stdout.trim(), 'linux', 'Linux Docker 엔진이 필요합니다.');
   const port = await chooseLoopbackPort();
@@ -88,14 +141,37 @@ export async function startStaging(resources, signal, logDirectory, previousPath
   const project = 'rpg-auction-release-' + randomUUID();
   const volume = project + '_staging-db';
   const password = randomUUID();
+  const file = resolve(composeFile);
   let active = releases[0];
-  const compose = (args, timeout) => docker(['compose', '-f', composeFile, '-p', project, ...args], {
+  const compose = (args, timeout) => docker(['compose', '-f', file, '-p', project, ...args], {
     timeout,
     env: {
       RPG_STAGING_RELEASE_DIR: active.directory, RPG_STAGING_TLS_DIR: tls,
       RPG_STAGING_HTTPS_PORT: String(port), RPG_STAGING_DB_PASSWORD: password,
     },
   });
+
+  // 서비스를 시작하기 전에 Compose 구문과 검증 프로젝트의 DB·포트 격리를 확인한다.
+  const { stdout: configuration } = await compose(['config', '--format', 'json']);
+  const config = JSON.parse(configuration);
+  assert.equal(config.name, project, '격리 Compose 프로젝트 이름');
+  const dbMount = config.services.db.volumes?.find(mount => mount.target === '/var/lib/postgresql/data');
+  assert.ok(dbMount?.type === 'volume' && dbMount.source === 'staging-db', '검증용 PostgreSQL 데이터 마운트');
+  assert.equal(config.volumes['staging-db'].name, volume, '검증용 PostgreSQL 볼륨 이름');
+  assert.ok(!config.volumes['staging-db'].external, '검증용 PostgreSQL 볼륨은 프로젝트에서 생성합니다.');
+  const dataNetwork = config.networks?.data;
+  assert.ok(dataNetwork?.name === project + '_data' && dataNetwork.internal && !dataNetwork.external
+    && Object.hasOwn(config.services.db.networks ?? {}, 'data')
+    && Object.hasOwn(config.services.app.networks ?? {}, 'data'), '검증 프로젝트의 내부 DB 네트워크');
+
+  verifyDatabaseUrls(config.services.app, project);
+
+  const webPorts = config.services.web.ports ?? [];
+  const [webPort] = webPorts;
+  assert.ok(webPorts.length === 1 && webPort.host_ip === '127.0.0.1'
+    && Number(webPort.published) === port && webPort.target === 443
+    && !config.services.db.ports?.length && !config.services.app.ports?.length, 'HTTPS만 격리된 루프백 포트에 공개합니다.');
+  console.log('docker compose config 통과');
 
   const composeLog = join(logDirectory, 'compose.log');
   async function collectLogs(phase) {
@@ -160,13 +236,22 @@ export async function startStaging(resources, signal, logDirectory, previousPath
           await collectLogs('종료');
         } finally {
           await compose(['down', '--timeout', '10'], 60_000);
+          const label = 'label=com.docker.compose.project=' + project;
+          const { stdout: containers } = await docker(['ps', '-aq', '--filter', label]);
+          const { stdout: networks } = await docker(['network', 'ls', '-q', '--filter', label]);
+          assert.equal(containers.trim(), '', '검증용 Compose 컨테이너 정리');
+          assert.equal(networks.trim(), '', '검증용 Compose 네트워크 정리');
           retainScratch = false;
+          console.log('임시 Compose 컨테이너·네트워크 종료 ' + project);
         }
       });
       await compose(['up', '-d', '--wait', '--wait-timeout', '60', 'db'], 90_000);
       databaseState = await dbState();
       assert.equal(await query("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'"), '0', '스키마가 비어 있는 리허설 DB');
-      await compose(['up', '-d', '--wait', '--wait-timeout', '90'], 120_000);
+      await compose(['up', '-d', '--wait', '--wait-timeout', '60', 'app'], 90_000);
+      // app을 먼저 시작해 nginx -t에서 upstream 이름을 검증할 수 있게 한다.
+      await compose(['run', '--rm', '-T', '--no-deps', '--entrypoint', 'nginx', 'web', '-t'], 45_000);
+      await compose(['up', '-d', '--wait', '--wait-timeout', '45', 'web'], 75_000);
     } else {
       await collectLogs('전환 직전');
       await compose(['stop', 'web'], 25_000);

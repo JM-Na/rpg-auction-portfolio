@@ -1,0 +1,76 @@
+name: Staging HTTPS
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &staging_https_paths
+      - 'deploy/staging/**'
+      - '.github/workflows/staging-https.yml'
+      - 'frontend/.node-version'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'frontend/test/smoke/staging-environment.mjs'
+      - 'frontend/test/smoke/staging-release.mjs'
+      - 'frontend/test/smoke/auction.mjs'
+      - 'frontend/test/smoke/environment.mjs'
+  push:
+    branches: [main]
+    paths: *staging_https_paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-https-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  staging-https:
+    name: Staging Compose and HTTPS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Java 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21.0.13.1+2'
+      - name: Set up Gradle and validate its wrapper
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Build the Spring Boot JAR
+        run: bash ./gradlew --no-daemon bootJar
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm --prefix frontend ci
+      - name: Build the frontend
+        run: npm --prefix frontend run build
+      - name: Install Chromium
+        run: npm --prefix frontend exec -- playwright install --with-deps --only-shell chromium
+      - name: Verify staging Compose, Nginx, and HTTPS
+        shell: bash
+        run: |
+          release_dir="$RUNNER_TEMP/staging-https/$GITHUB_SHA"
+          mkdir -p "$release_dir"
+          cp build/libs/rpg-auction-0.0.1-SNAPSHOT.jar "$release_dir/app.jar"
+          cp -R frontend/dist "$release_dir/web"
+          npm --prefix frontend run test:staging-https -- "$release_dir"
+      - name: Upload staging verification logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-https-logs-${{ github.run_attempt }}
+          path: |
+            .gradle/staging-https-checks/*/result.log
+            .gradle/staging-https-checks/*/compose.log
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7

@@ -67,6 +67,24 @@ test -s "$RPG_STAGING_RELEASE_DIR/app.jar" &&
 
 DB 준비 후 Spring이 Flyway를 적용한다. Spring의 경매 조회가 준비되면 게이트웨이가 시작한다. 원격 검증은 `ssh -N -L 18443:127.0.0.1:18443 <staging-host>`로 연결하고, 같은 URL의 `/market`, `/signup`, `/account/inventory`에서 화면과 로그인 복귀를 확인한다. 사용 중인 호스트 포트가 있으면 `RPG_STAGING_HTTPS_PORT`와 접속 URL을 함께 바꾼다.
 
+## 스테이징 HTTPS 검사
+
+`Staging HTTPS`는 `main` 대상 PR과 `main` 푸시에서 `deploy/staging/**`, 검사 워크플로, 공용 검증 스크립트 또는 프론트 검증 도구 설정이 바뀌면 실행된다. 현재 커밋의 Spring JAR와 프론트 빌드 한 벌을 검증한다. [Staging HTTPS 워크플로](../.github/workflows/staging-https.yml) · [이슈 #120](https://github.com/JM-Na/rpg-auction/issues/120)
+
+- `docker compose config`로 설정을 해석하고, 검사용 DB 볼륨·내부 네트워크와 루프백 HTTPS 포트를 확인한다. Compose 환경 변수와 `SPRING_APPLICATION_JSON`에서 표기가 다른 R2DBC·Flyway 키도 대조해 모두 그 프로젝트의 `db`를 가리킬 때만 서비스를 시작한다. 이 검사에서 DB URL과 Spring JSON은 Compose 환경 변수로 지정한다. 이후 `nginx -t`와 HTTPS 기동을 확인한다. [Spring Boot 설정 우선순위](https://docs.spring.io/spring-boot/4.1/reference/features/external-config.html)
+- Chromium에서 `/market` 화면과 동일 출처의 `/auctions` 응답을 확인한다. 임시 인증서를 신뢰한 HTTPS 요청으로 HTML의 `no-store`와 조건부 요청의 `200`, 해시 JavaScript의 1년 `immutable` 캐시와 파일 내용을 검사한다.
+- 성공과 실패 모두 검사용 컨테이너와 네트워크를 종료하고 DB 볼륨을 보존한다. 로컬 로그는 `.gradle/staging-https-checks/` 아래에 남으며, CI 실패 시 `result.log`와 `compose.log`를 아티팩트로 확인할 수 있다.
+
+로컬에서는 [첫 실행](#첫-실행)과 같은 방식으로 현재 빌드의 `app.jar`와 `web/`을 전체 커밋 SHA 이름의 디렉터리에 준비한다. 프론트 의존성과 Chromium을 설치한 뒤 절대 경로를 전달한다.
+
+```bash
+npm --prefix frontend run test:staging-https -- "$release_dir"
+```
+
+실패 검증이 필요하면 `deploy/staging/`을 별도 디렉터리에 복사하고, 그 안의 설정을 수정한 뒤 복사본 `compose.yaml`의 절대 경로를 두 번째 인자로 전달한다. 실패하면 0이 아닌 종료 코드와 진단을 남긴다. 기동한 검사 프로젝트의 이름은 로그에서 확인한다.
+
+`Web smoke`는 애플리케이션 변경에서 Vite·Spring·PostgreSQL을 연결해 거래와 미확정 요청 복구를 검증한다. [릴리스 전환·롤백 리허설](#릴리스-전환롤백-리허설)은 두 릴리스의 전환과 복귀, 기존 거래 데이터 및 Flyway 이력 보존을 확인할 때 수동으로 실행한다. 두 HTTPS 검사는 같은 Compose 기동과 HTTPS·캐시 검증 코드를 사용한다. [Web smoke 워크플로](../.github/workflows/web-smoke.yml)
+
 ## 릴리스 전환과 복귀
 
 전환 전에 현재 릴리스 경로를 기록하고 스테이징 DB를 별도 파일에 백업한다. 새 버전의 `app.jar`와 `web/index.html`을 준비하고, 이전 앱이 새 스키마에서도 동작하는지 확인한다.

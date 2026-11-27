@@ -8,7 +8,7 @@ import {
   assertWallet, firstBidGold, initialGold, inventoryPath, loginFrom, loginSeller, readInventory,
   registerAuction, requestJson, signUp, timeout, verifyBid, waitForSettlement,
 } from './auction.mjs';
-import { rehearsalDirectory, startStaging } from './staging-environment.mjs';
+import { stagingLogDirectory, startStaging } from './staging-environment.mjs';
 
 const marketPath = '/market';
 const salesPath = '/account/auctions?phase=SOLD';
@@ -65,12 +65,9 @@ async function verifyRelease(environment, pages, files, reload, signal) {
     await expect(page.getByRole('heading', { name: '경매 목록', exact: true })).toBeVisible();
   }
 
-  const headers = [{}];
-  if (reload) {
-    // 수정 전 Nginx는 크기와 mtime에서 같은 ETag를 계산했다. 두 검증자를 각각 보낸다.
-    const legacyEtag = '"' + (htmlMtime.getTime() / 1_000).toString(16) + '-' + htmlSize.toString(16) + '"';
-    headers.push({ 'If-None-Match': legacyEtag }, { 'If-Modified-Since': htmlMtime.toUTCString() });
-  }
+  // 수정 전 Nginx는 크기와 mtime에서 같은 ETag를 계산했다. 두 검증자를 각각 보낸다.
+  const legacyEtag = '"' + (htmlMtime.getTime() / 1_000).toString(16) + '-' + htmlSize.toString(16) + '"';
+  const headers = [{}, { 'If-None-Match': legacyEtag }, { 'If-Modified-Since': htmlMtime.toUTCString() }];
   for (const conditional of headers) {
     const document = await httpsGet(baseURL, ca, marketPath, conditional, signal);
     assert.equal(document.status, 200, '현재 HTML의 HTTPS 응답 ' + JSON.stringify(conditional));
@@ -155,15 +152,18 @@ function failureMessage(error) {
   return error.message;
 }
 
-const [previousPath, nextPath, ...extra] = process.argv.slice(2);
-if (!previousPath || !nextPath || extra.length) {
+const args = process.argv.slice(2);
+const checkOnly = args[0] === '--check';
+const [firstPath, secondPath, ...extra] = checkOnly ? args.slice(1) : args;
+if (!firstPath || (!checkOnly && !secondPath) || extra.length) {
   console.error('사용법 npm --prefix frontend run test:staging-release -- <이전 릴리스 디렉터리> <신규 릴리스 디렉터리>');
+  console.error('사용법 npm --prefix frontend run test:staging-https -- <릴리스 디렉터리> [검증용 Compose 파일]');
   process.exitCode = 1;
 } else {
-  const directory = await rehearsalDirectory();
+  const directory = await stagingLogDirectory(checkOnly);
   const controller = new AbortController();
   const { signal } = controller;
-  const interrupt = () => controller.abort(new Error('릴리스 리허설 실행을 중단했습니다.'));
+  const interrupt = () => controller.abort(new Error('스테이징 검증 실행을 중단했습니다.'));
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   console.log('실행 로그 ' + directory);
@@ -172,15 +172,18 @@ if (!previousPath || !nextPath || extra.length) {
     await appendFile(join(directory, 'result.log'), message + '\n');
     console.log(message);
   }
-  await log('입력 릴리스 ' + previousPath + ' → ' + nextPath);
+  const releasePaths = checkOnly ? [firstPath] : [firstPath, secondPath];
+  await log('입력 릴리스 ' + releasePaths.join(' → '));
   try {
     await using resources = new globalThis.AsyncDisposableStack();
-    const environment = await startStaging(resources, signal, directory, previousPath, nextPath);
+    const environment = await startStaging(resources, signal, directory, releasePaths, checkOnly ? secondPath : undefined);
     await log('격리 Compose 프로젝트 ' + environment.project + ' · 볼륨 ' + environment.volume);
     const [previous, next] = environment.releases;
     const [previousFiles, nextFiles] = await Promise.all(environment.releases.map(staticFiles));
-    assert.notEqual(previousFiles.asset, nextFiles.asset, '서로 다른 해시 JS를 포함한 두 프론트 릴리스를 준비하세요.');
-    assert.notEqual(previousFiles.assetHash, nextFiles.assetHash, '두 진입 JS 내용이 달라야 전환을 확인할 수 있습니다.');
+    if (!checkOnly) {
+      assert.notEqual(previousFiles.asset, nextFiles.asset, '서로 다른 해시 JS를 포함한 두 프론트 릴리스를 준비하세요.');
+      assert.notEqual(previousFiles.assetHash, nextFiles.assetHash, '두 진입 JS 내용이 달라야 전환을 확인할 수 있습니다.');
+    }
     const browser = await chromium.launch({ timeout: 15_000 });
     resources.defer(() => browser.close());
     const closeBrowser = () => { void browser.close().catch(() => {}); };
@@ -188,14 +191,14 @@ if (!previousPath || !nextPath || extra.length) {
     resources.defer(() => signal.removeEventListener('abort', closeBrowser));
     // 임시 인증서만 사용하는 격리 브라우저다. 별도 HTTPS 검증은 생성한 인증서로 신뢰를 확인한다.
     const pages = [];
-    for (let i = 0; i < 2; ++i) {
+    for (let i = 0; i < (checkOnly ? 1 : 2); ++i) {
       const context = await browser.newContext({ baseURL: environment.baseURL, ignoreHTTPSErrors: true });
       const page = await context.newPage();
       page.setDefaultTimeout(timeout);
       pages.push(page);
     }
 
-    const steps = [
+    const steps = checkOnly ? [['스테이징 HTTPS', previous, previousFiles]] : [
       ['이전 릴리스', previous, previousFiles],
       ['신규 릴리스', next, nextFiles],
       ['롤백', previous, previousFiles],
@@ -211,7 +214,7 @@ if (!previousPath || !nextPath || extra.length) {
       flyway = applied;
       await verifyRelease(environment, pages, files, Boolean(baseline), signal);
       await log('통과 ' + stage + ' · JAR ' + release.jarHash + ' · JS ' + files.asset);
-      if (!baseline) {
+      if (!checkOnly && !baseline) {
         stage = '기준 거래 자동 정산 ' + release.sha;
         await log('시작 ' + stage);
         baseline = await seedTrade(environment, ...pages);
@@ -219,10 +222,12 @@ if (!previousPath || !nextPath || extra.length) {
         for (const page of pages) await page.goto(marketPath);
       }
     }
-    stage = '롤백 후 재로그인·거래 조회 ' + previous.sha;
-    await verifyRollback(environment, baseline);
+    if (!checkOnly) {
+      stage = '롤백 후 재로그인·거래 조회 ' + previous.sha;
+      await verifyRollback(environment, baseline);
+      await log('통과 ' + stage);
+    }
     signal.throwIfAborted();
-    await log('통과 ' + stage);
     stage = '임시 서비스 정리 ' + previous.sha;
   } catch (error) {
     const message = '실패 ' + stage + '\n' + failureMessage(error);
@@ -233,5 +238,8 @@ if (!previousPath || !nextPath || extra.length) {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);
   }
-  if (!process.exitCode) await log('HTTPS 스테이징 릴리스 전환·롤백 검증 통과 · 임시 서비스 종료');
+  if (!process.exitCode) {
+    const name = checkOnly ? '스테이징 HTTPS' : 'HTTPS 스테이징 릴리스 전환·롤백';
+    await log(name + ' 검증 통과 · 임시 서비스 종료');
+  }
 }
