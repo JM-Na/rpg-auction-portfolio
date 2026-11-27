@@ -208,6 +208,63 @@ test('입찰 응답 전에 세션이 바뀌면 이전 성공 안내를 표시하
   expect(state.posts).toHaveLength(1);
 });
 
+test('좁고 짧은 화면에서 입찰 모달을 화면 안에 두고 오류와 닫기까지 스크롤할 수 있다', async ({ page }) => {
+  const viewport = { width: 320, height: 350 };
+  await page.setViewportSize(viewport);
+  const state = await setup(page);
+  await page.goto(path);
+  await enterBid(page, '299');
+  const dialog = page.getByRole('dialog');
+  await button(dialog, '입찰 제출').click();
+  const error = dialog.getByText(/300 Gold 이상/);
+  await error.evaluate(element => element.scrollIntoView({ block: 'center' }));
+  // 실행 환경마다 글자 높이와 스크롤 좌표의 소수점 처리에 차이가 있다.
+  await expect(error).toBeInViewport({ ratio: 0.98 });
+  const bounds = await dialog.boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.y).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height);
+  await button(dialog, '닫기').click();
+  await expect(dialog).toHaveCount(0);
+  expect(state.posts).toHaveLength(0);
+});
+
+test('화면에 보이는 영역만 줄거나 이동하면 입찰 모달도 그 안으로 이동한다', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await setup(page);
+  await page.goto(path);
+  await enterBid(page, '299');
+  const dialog = page.getByRole('dialog');
+  await page.evaluate(() => {
+    Object.defineProperties(window.visualViewport, {
+      height: { configurable: true, value: 300 },
+      offsetTop: { configurable: true, value: 120 },
+    });
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  });
+  const resized = await dialog.boundingBox();
+  expect(resized.y).toBeGreaterThanOrEqual(120);
+  expect(resized.y + resized.height).toBeLessThanOrEqual(420);
+  expect(await page.evaluate(() => window.innerHeight)).toBe(844);
+
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport, 'offsetTop', { value: 165 });
+    window.visualViewport.dispatchEvent(new Event('scroll'));
+  });
+  const moved = await dialog.boundingBox();
+  expect(moved.y).toBeCloseTo(resized.y + 45, 0);
+  await button(dialog, '입찰 제출').click();
+  const error = dialog.getByText(/300 Gold 이상/);
+  await error.evaluate(element => element.scrollIntoView({ block: 'center' }));
+  const notice = await error.boundingBox();
+  expect(notice.y).toBeGreaterThanOrEqual(165);
+  expect(notice.y + notice.height).toBeLessThanOrEqual(465);
+  await button(dialog, '닫기').click();
+  await expect(dialog).toHaveCount(0);
+  expect(state.posts).toHaveLength(0);
+});
+
 test('가격 검증과 중복 제출 방지 후 입찰 성공, 최고가와 지갑을 갱신한다', async ({ page }) => {
   const state = await setup(page);
   let complete;

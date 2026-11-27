@@ -256,6 +256,31 @@ body:has(.market) {
   gap: 0.75rem;
 }
 
+.auction-bid-dialog {
+  position: fixed;
+  inset-block-start: var(--bid-viewport-center, 50dvh);
+  inset-block-end: auto;
+  margin-block: 0;
+  box-sizing: border-box;
+  max-block-size: calc(var(--bid-viewport-height, 100dvh) - 2rem);
+  overflow-y: auto;
+  transform: translateY(-50%);
+}
+
+.auction-bid-prices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+}
+
+.auction-bid-dialog form p {
+  margin: 0;
+}
+
+.auction-bid-dialog .market-dialog-actions {
+  justify-content: flex-end;
+}
+
 .market-action-dialog label {
   display: block;
   margin-block-end: 0.35rem;
@@ -281,6 +306,35 @@ body:has(.market) {
   margin: 0.25rem 0 0;
   font-variant-numeric: tabular-nums;
   font-weight: 650;
+}
+
+.auction-detail-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, 14rem);
+  align-items: center;
+  gap: 1.25rem;
+  margin-block: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.auction-detail-summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.auction-detail-phase {
+  grid-column: 1 / -1;
+}
+
+.auction-detail-actions {
+  display: grid;
+  gap: 0.75rem;
 }
 
 .market-phase {
@@ -370,5 +424,50 @@ body:has(.market) {
   .market-price {
     grid-column: 2;
     grid-row: 1 / span 2;
+  }
+
+  .auction-market .market-item {
+    display: contents;
+  }
+
+  .auction-market .market-item h2 {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .auction-market .market-phase {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+  }
+
+  .auction-market .market-time {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  .auction-market .market-price {
+    grid-row: 2 / span 2;
+  }
+
+  .auction-detail-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .auction-detail-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .auction-detail-actions .market-primary {
+    width: 100%;
+  }
+
+  .auction-bid-prices {
+    flex-direction: column;
+  }
+
+  .auction-bid-dialog .market-dialog-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

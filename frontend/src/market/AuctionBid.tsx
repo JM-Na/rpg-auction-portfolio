@@ -31,7 +31,23 @@ function rejection(error: unknown) {
 }
 
 function showDialog(dialog: HTMLDialogElement | null) {
-  if (dialog && !dialog.open) dialog.showModal();
+  if (!dialog) return;
+  if (!dialog.open) dialog.showModal();
+
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const positionDialog = () => {
+    // 모바일 키보드가 레이아웃 크기를 유지해도 실제로 보이는 영역을 기준으로 한다.
+    dialog.style.setProperty('--bid-viewport-height', `${viewport.height}px`);
+    dialog.style.setProperty('--bid-viewport-center', `${viewport.offsetTop + viewport.height / 2}px`);
+  };
+  positionDialog();
+  viewport.addEventListener('resize', positionDialog);
+  viewport.addEventListener('scroll', positionDialog);
+  return () => {
+    viewport.removeEventListener('resize', positionDialog);
+    viewport.removeEventListener('scroll', positionDialog);
+  };
 }
 
 function retryKey({ auctionId, memberId, requestId }: PendingBid) {
@@ -332,16 +348,18 @@ export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retry
       )}
       {!open && notice && <p role="alert">{notice}</p>}
       {open && wallet && (
-        <dialog className="market-action-dialog" ref={showDialog} aria-labelledby="bid-title" onCancel={event => {
+        <dialog className="market-action-dialog auction-bid-dialog" ref={showDialog} aria-labelledby="bid-title" onCancel={event => {
           event.preventDefault();
           if (!sending.current) setOpen(false);
         }}>
           <h2 id="bid-title">{recorded ? '미확정 입찰 확인' : '입찰하기'}</h2>
-          <p>가용 Gold {money(wallet.availableGold)}</p>
           <form className="market-login-form" noValidate onSubmit={submit}>
+            <div className="auction-bid-prices">
+              <p>가용 Gold {money(wallet.availableGold)}</p>
+              {!recorded && <p>최소 입찰가 {money(minimum)}</p>}
+            </div>
             {recorded ? <p>원래 입찰 금액 {money(recorded.amount)}</p> : (
               <div>
-                <p>최소 입찰가 {money(minimum)}</p>
                 <label htmlFor="bid-amount">입찰 금액</label>
                 <input id="bid-amount" inputMode="numeric" value={amount} readOnly={busy}
                   aria-invalid={Boolean(amountError)} aria-describedby={amountError ? 'bid-amount-error' : undefined}

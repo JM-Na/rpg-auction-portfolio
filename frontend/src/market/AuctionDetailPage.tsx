@@ -38,10 +38,10 @@ function Countdown({ endsAt }: { endsAt: string }) {
   return <time dateTime={endsAt}>{remainingTime(Date.parse(endsAt) - now)}</time>;
 }
 
-function AuctionFacts({ auction }: { auction: AuctionDetail }) {
+function AuctionSummary({ auction }: { auction: AuctionDetail }) {
   return (
-    <dl className="market-detail-facts">
-      <div>
+    <dl className="market-detail-facts auction-detail-summary">
+      <div className="auction-detail-phase">
         <dt>경매 단계</dt>
         <dd aria-live="polite"><span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span></dd>
       </div>
@@ -50,17 +50,34 @@ function AuctionFacts({ auction }: { auction: AuctionDetail }) {
         <dt>{auction.phase === 'SOLD' ? '낙찰가' : '최고가'}</dt>
         <dd>{auction.highestBidGold === null ? '아직 입찰 없음' : `${goldFormat.format(auction.highestBidGold)} Gold`}</dd>
       </div>
-      <div><dt>등록 시각</dt><dd><DisplayTime value={auction.listedAt} /></dd></div>
-      <div><dt>입찰 시작 시각</dt><dd><DisplayTime value={auction.startsAt} /></dd></div>
-      <div><dt>마감 시각</dt><dd><DisplayTime value={auction.endsAt} /></dd></div>
+      {auction.phase === 'WAITING' && (
+        <div><dt>입찰 시작 시각</dt><dd><DisplayTime value={auction.startsAt} /></dd></div>
+      )}
       {auction.phase === 'BIDDING' && (
         <div><dt>마감까지 남은 시간</dt><dd><Countdown endsAt={auction.endsAt} /></dd></div>
+      )}
+      {auction.phase === 'PENDING_SETTLEMENT' && (
+        <div><dt>마감 시각</dt><dd><DisplayTime value={auction.endsAt} /></dd></div>
       )}
       {auction.finalizedAt !== null && (
         <div>
           <dt>{auction.phase === 'CANCELLED' ? '취소 확정 시각' : '정산 확정 시각'}</dt>
           <dd><DisplayTime value={auction.finalizedAt} /></dd>
         </div>
+      )}
+    </dl>
+  );
+}
+
+function AuctionTimingFacts({ auction }: { auction: AuctionDetail }) {
+  return (
+    <dl className="market-detail-facts">
+      <div><dt>등록 시각</dt><dd><DisplayTime value={auction.listedAt} /></dd></div>
+      {auction.phase !== 'WAITING' && (
+        <div><dt>입찰 시작 시각</dt><dd><DisplayTime value={auction.startsAt} /></dd></div>
+      )}
+      {auction.phase !== 'PENDING_SETTLEMENT' && (
+        <div><dt>마감 시각</dt><dd><DisplayTime value={auction.endsAt} /></dd></div>
       )}
     </dl>
   );
@@ -196,19 +213,6 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
       <div className="market-content">
         <div className="market-detail-nav">
           <a className="market-back" href={marketHref()}>목록으로</a>
-          {auction && <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)}
-            status={sessionStatus} onRefresh={() => refreshSession()} onLogout={() => {
-              try {
-                clearPendingBids();
-                clearPendingRegistrations();
-                clearPendingCancellations();
-              } catch {
-                setLogoutCleanupFailed(true);
-              }
-              bidRetryDeadlines.current.clear();
-              setAccountChangedNotice(false);
-              expire();
-            }} />}
         </div>
         {logoutCleanupFailed && <p role="alert">브라우저에 저장된 경매 요청을 지우지 못했습니다.</p>}
         {accountChangedNotice && (sessionStatus === 'checking' || sessionStatus === 'authenticated')
@@ -216,14 +220,33 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
         {view.status === 'loading' && <p className="market-message" role="status">경매 상세를 불러오는 중입니다.</p>}
         {view.status === 'invalid-id' && <p className="market-message" role="alert">잘못된 경매 번호입니다.</p>}
         {view.status === 'missing' && <p className="market-message" role="alert">해당 경매를 찾을 수 없습니다.</p>}
-        {auction && <AuctionFacts auction={auction} />}
-        {auction && <AuctionBid key={scope.id} auction={auction} auctionRefreshFailed={refresh === 'failed'}
-          auctionRetryBlocked={queryRetryBlocked}
-          canStartBid={canStartBid} confirmBidPhase={confirmBidPhase}
-          signedIn={sessionStatus === 'authenticated'} sessionSignal={scope.controller.signal}
-          retryDeadlines={bidRetryDeadlines.current}
-          ownsMember={ownsMember} onMemberVerified={onBidMemberVerified} onAccountChanged={onBidAccountChanged}
-          onAuctionRefresh={() => load(true)} onSessionExpired={onBidSessionExpired} />}
+        {auction && (
+          <div className="auction-detail-overview">
+            <AuctionSummary auction={auction} />
+            <div className="auction-detail-actions">
+              <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)}
+                status={sessionStatus} onRefresh={() => refreshSession()} onLogout={() => {
+                  try {
+                    clearPendingBids();
+                    clearPendingRegistrations();
+                    clearPendingCancellations();
+                  } catch {
+                    setLogoutCleanupFailed(true);
+                  }
+                  bidRetryDeadlines.current.clear();
+                  setAccountChangedNotice(false);
+                  expire();
+                }} />
+              <AuctionBid key={scope.id} auction={auction} auctionRefreshFailed={refresh === 'failed'}
+                auctionRetryBlocked={queryRetryBlocked}
+                canStartBid={canStartBid} confirmBidPhase={confirmBidPhase}
+                signedIn={sessionStatus === 'authenticated'} sessionSignal={scope.controller.signal}
+                retryDeadlines={bidRetryDeadlines.current}
+                ownsMember={ownsMember} onMemberVerified={onBidMemberVerified} onAccountChanged={onBidAccountChanged}
+                onAuctionRefresh={() => load(true)} onSessionExpired={onBidSessionExpired} />
+            </div>
+          </div>
+        )}
         {refresh === 'loading' && <p role="status">경매 상태를 확인하는 중입니다.</p>}
         {(view.status === 'failed' || refresh === 'failed') && (
           <div className="market-message">
@@ -234,6 +257,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
         {showRefresh && refresh !== 'failed' && (
           <button type="button" disabled={refresh === 'loading'} onClick={() => void load()}>상태 새로고침</button>
         )}
+        {auction && <AuctionTimingFacts auction={auction} />}
       </div>
     </main>
   );

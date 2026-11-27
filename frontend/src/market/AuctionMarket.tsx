@@ -163,7 +163,7 @@ export function AuctionMarket() {
   const filtered = filters.q !== '' || filters.phase !== defaultFilters.phase;
 
   return (
-    <main className="market">
+    <main className="market auction-market">
       <header className="market-heading">
         <div className="market-heading-content">
           <span className="market-brand">RPG 경매장</span>
