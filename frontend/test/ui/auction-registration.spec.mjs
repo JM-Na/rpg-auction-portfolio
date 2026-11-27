@@ -112,9 +112,11 @@ test('탭에 돌아와 같은 회원이 확인되면 판매 등록 입력과 진
 for (const [session, memberId] of [['같은 회원', '7'], ['다른 회원', '8'], ['로그아웃', undefined]]) {
   test(`탭 복귀 조회가 503이면 대기 후 재확인한다 · ${session}`, async ({ page }) => {
     let requests = 0;
+    let activeMember = '7';
     const otherItem = { ...available, itemId: '2', itemName: '다른 회원의 방패' };
     await page.clock.install({ time: new Date('2026-11-25T04:00:00Z') });
     await page.clock.pauseAt(new Date('2026-11-25T04:01:00Z'));
+    await page.route('**/auth/csrf', route => token(route, activeMember ?? null));
     await page.route('**/me/items', route => {
       requests += 1;
       if (requests === 1) return list(route);
@@ -138,6 +140,7 @@ for (const [session, memberId] of [['같은 회원', '7'], ['다른 회원', '8'
     await expect(retry).toBeDisabled();
     expect(requests).toBe(2);
     await page.clock.runFor(1);
+    activeMember = memberId;
     await retry.click();
 
     if (memberId === '7') {
@@ -148,7 +151,7 @@ for (const [session, memberId] of [['같은 회원', '7'], ['다른 회원', '8'
       else await expect(page.getByRole('alert')).toHaveText('인벤토리를 보려면 로그인해 주세요.');
       await expect(form).toHaveCount(0);
     }
-    expect(requests).toBe(3);
+    expect(requests).toBe(memberId ? 3 : 2);
   });
 }
 
@@ -361,7 +364,7 @@ test('403이면 토큰을 갱신하고 사용자 확인 후 같은 요청을 제
   const headers = [];
   let csrfFetches = 0;
   await stubInventory(page);
-  await page.route('**/auth/csrf', route => token(route, '7', ++csrfFetches === 1 ? 'old-token' : 'new-token'));
+  await page.route('**/auth/csrf', route => token(route, '7', ++csrfFetches <= 3 ? 'old-token' : 'new-token'));
   await page.route(saleRequests, route => {
     sent.push(route.request().postDataJSON());
     headers.push(route.request().headers()['x-csrf-token']);
@@ -372,7 +375,7 @@ test('403이면 토큰을 갱신하고 사용자 확인 후 같은 요청을 제
   await fillForm(form);
   await register(form).click();
   await expect(form.getByRole('alert')).toContainText('보안 토큰을 갱신했습니다.');
-  expect(csrfFetches).toBe(2);
+  expect(csrfFetches).toBe(4);
   expect(sent).toHaveLength(1);
   await form.getByRole('button', { name: '같은 요청으로 다시 제출' }).click();
   await expect(form.getByRole('status')).toHaveText('경매 등록 완료');

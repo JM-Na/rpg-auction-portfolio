@@ -15,6 +15,14 @@ function query(route) {
   return new URL(route.request().url()).search;
 }
 
+function session(route, memberId) {
+  return route.fulfill({ json: { headerName: 'X-CSRF-TOKEN', token: 'test-token', memberId } });
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/auth/csrf', route => session(route, '7'));
+});
+
 test('경매 목록에서 진입해 서버 순서와 보관 상태를 표시하고 실제 ID로 상세 화면을 연다', async ({ page }) => {
   await page.route('**/auctions?**', route => route.fulfill({ json: { items: [], nextCursor: null } }));
   await page.route(api, route => sendPage(route, [available, held]));
@@ -119,11 +127,16 @@ test('커서가 거절되면 기존 목록을 유지하고 첫 페이지로 다�
 test('다른 회원의 다음 페이지가 오면 이전 회원 목록과 커서를 버리고 첫 페이지를 다시 요청한다', async ({ page }) => {
   const requests = [];
   const firstPageForOther = Promise.withResolvers();
+  let memberId = '7';
+  await page.route('**/auth/csrf', route => session(route, memberId));
   await page.route(api, async route => {
     const search = query(route);
     requests.push(search);
     if (requests.length === 1) return sendPage(route, [available], cursor);
-    if (search) return sendPage(route, [{ ...other, itemName: '표시하면 안 되는 중간 페이지' }], null, '8');
+    if (search) {
+      memberId = '8';
+      return sendPage(route, [{ ...other, itemName: '표시하면 안 되는 중간 페이지' }], null, '8');
+    }
     await firstPageForOther.promise;
     return sendPage(route, [other], null, '8');
   });
@@ -151,20 +164,20 @@ test('익명 첫 조회는 로그인과 같은 인벤토리 복귀 링크를 제
 
 test('더 보기 중 세션이 만료되면 목록을 비우고 로그인 후 인벤토리 첫 페이지로 복귀한다', async ({ page }) => {
   const requests = [];
-  let session = 'first';
+  let account = 'first';
   await page.route(api, route => {
-    requests.push([session, query(route)]);
-    if (session === 'expired') return route.fulfill({ status: 401, json: { code: 'AUTH_REQUIRED' } });
-    return session === 'first' ? sendPage(route, [available], cursor) : sendPage(route, [other], null, '8');
+    requests.push([account, query(route)]);
+    if (account === 'expired') return route.fulfill({ status: 401, json: { code: 'AUTH_REQUIRED' } });
+    return account === 'first' ? sendPage(route, [available], cursor) : sendPage(route, [other], null, '8');
   });
-  await page.route('**/auth/csrf', route => route.fulfill({ json: { headerName: 'X-CSRF-TOKEN', token: 'test-token' } }));
+  await page.route('**/auth/csrf', route => session(route, account === 'first' ? '7' : account === 'second' ? '8' : undefined));
   await page.route('**/auth/login', route => {
-    session = 'second';
+    account = 'second';
     return route.fulfill({ json: { memberId: '8' } });
   });
   await page.goto(path);
   await expect(page.getByRole('listitem')).toContainText(available.itemName);
-  session = 'expired';
+  account = 'expired';
   await page.getByRole('button', { name: '더 보기' }).click();
   await expect(page.getByRole('listitem')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
@@ -175,5 +188,5 @@ test('더 보기 중 세션이 만료되면 목록을 비우고 로그인 후 �
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expect(page).toHaveURL(path);
   await expect(page.getByRole('listitem')).toContainText(other.itemName);
-  expect(requests).toEqual([['first', ''], ['expired', '?cursor=' + cursor], ['second', '']]);
+  expect(requests).toEqual([['first', ''], ['second', '']]);
 });

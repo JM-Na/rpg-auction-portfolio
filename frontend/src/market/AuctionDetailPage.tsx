@@ -70,9 +70,12 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
   const auctionId = readAuctionId(routeId);
   const [view, setView] = useState<DetailView>({ status: auctionId === null ? 'invalid-id' : 'loading' });
   const [logoutCleanupFailed, setLogoutCleanupFailed] = useState(false);
+  const [accountChangedNotice, setAccountChangedNotice] = useState(false);
   const [queryRetryBlocked, setQueryRetryBlocked] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const queryRetryTimer = useRef<number | null>(null);
+  // 페이지 캐시에서 복원할 때 모달이 초기화되어도 서버가 정한 요청별 대기 시각은 유지한다.
+  const bidRetryDeadlines = useRef(new Map<string, number>());
   const currentAuction = useRef<AuctionDetail | null>(null);
   const checkedBoundary = useRef<string | null>(null);
 
@@ -123,7 +126,21 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
   }, [load]);
 
   const auction = view.status === 'ready' ? view.auction : null;
-  const { status: sessionStatus, refresh: refreshSession, expire } = useDetailSession(auction?.auctionId ?? null);
+  const { status: sessionStatus, scope, refresh: refreshSession, expire, restart, rememberVerifiedMember, ownsMember } =
+    useDetailSession(auction?.auctionId ?? null);
+  const onBidSessionExpired = useCallback(() => {
+    setAccountChangedNotice(false);
+    expire(true);
+  }, [expire]);
+  const onBidAccountChanged = useCallback(() => {
+    setAccountChangedNotice(true);
+    restart();
+  }, [restart]);
+  const onBidMemberVerified = useCallback((memberId: string, signal: AbortSignal) => {
+    if (signal.aborted) return;
+    rememberVerifiedMember(memberId, signal);
+    setAccountChangedNotice(false);
+  }, [rememberVerifiedMember]);
   const phase = auction?.phase;
   const boundary = phase === 'WAITING' ? auction?.startsAt : phase === 'BIDDING' ? auction?.endsAt : undefined;
   const refresh = view.status === 'ready' ? view.refresh : null;
@@ -180,7 +197,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
         <div className="market-detail-nav">
           <a className="market-back" href={marketHref()}>목록으로</a>
           {auction && <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)}
-            status={sessionStatus} onRefresh={refreshSession} onLogout={() => {
+            status={sessionStatus} onRefresh={() => refreshSession()} onLogout={() => {
               try {
                 clearPendingBids();
                 clearPendingRegistrations();
@@ -188,20 +205,25 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
               } catch {
                 setLogoutCleanupFailed(true);
               }
+              bidRetryDeadlines.current.clear();
+              setAccountChangedNotice(false);
               expire();
             }} />}
         </div>
         {logoutCleanupFailed && <p role="alert">브라우저에 저장된 경매 요청을 지우지 못했습니다.</p>}
+        {accountChangedNotice && (sessionStatus === 'checking' || sessionStatus === 'authenticated')
+          && <p role="alert">현재 로그인한 계정을 확인해 주세요.</p>}
         {view.status === 'loading' && <p className="market-message" role="status">경매 상세를 불러오는 중입니다.</p>}
         {view.status === 'invalid-id' && <p className="market-message" role="alert">잘못된 경매 번호입니다.</p>}
         {view.status === 'missing' && <p className="market-message" role="alert">해당 경매를 찾을 수 없습니다.</p>}
         {auction && <AuctionFacts auction={auction} />}
-        {auction && <AuctionBid auction={auction} auctionRefreshFailed={refresh === 'failed'}
+        {auction && <AuctionBid key={scope.id} auction={auction} auctionRefreshFailed={refresh === 'failed'}
           auctionRetryBlocked={queryRetryBlocked}
           canStartBid={canStartBid} confirmBidPhase={confirmBidPhase}
-          signedIn={sessionStatus === 'authenticated'}
-          onAuctionRefresh={() => load(true)} onWalletRefresh={() => refreshSession(false)}
-          onSessionExpired={expire} />}
+          signedIn={sessionStatus === 'authenticated'} sessionSignal={scope.controller.signal}
+          retryDeadlines={bidRetryDeadlines.current}
+          ownsMember={ownsMember} onMemberVerified={onBidMemberVerified} onAccountChanged={onBidAccountChanged}
+          onAuctionRefresh={() => load(true)} onSessionExpired={onBidSessionExpired} />}
         {refresh === 'loading' && <p role="status">경매 상태를 확인하는 중입니다.</p>}
         {(view.status === 'failed' || refresh === 'failed') && (
           <div className="market-message">

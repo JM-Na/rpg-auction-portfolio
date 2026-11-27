@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { AuthRequestError } from '../auth/authApi';
+import { AuthRequestError, checkSession } from '../auth/authApi';
 import { goldFormat } from './auctionPresentation';
 import type { AuctionDetail } from './auctionQuery';
 import { fetchBidCsrf, fetchBidWallet, postBid } from './bidApi';
@@ -34,22 +34,30 @@ function showDialog(dialog: HTMLDialogElement | null) {
   if (dialog && !dialog.open) dialog.showModal();
 }
 
+function retryKey({ auctionId, memberId, requestId }: PendingBid) {
+  return `${auctionId}:${memberId}:${requestId}`;
+}
+
 type Props = {
   auction: AuctionDetail;
   signedIn: boolean;
+  sessionSignal: AbortSignal;
+  ownsMember: (memberId: string) => boolean;
+  retryDeadlines: Map<string, number>;
   auctionRefreshFailed: boolean;
   auctionRetryBlocked: boolean;
   canStartBid: () => boolean;
   confirmBidPhase: () => Promise<boolean>;
   onAuctionRefresh: () => Promise<AuctionDetail | null>;
-  onWalletRefresh: () => void;
+  onMemberVerified: (memberId: string, signal: AbortSignal) => void;
+  onAccountChanged: () => void;
   onSessionExpired: () => void;
 };
 
 type BidRestriction = { memberId: string; action: 'seller' | 'highest'; highestBidGold: number | null };
 
-export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRetryBlocked, canStartBid, confirmBidPhase,
-  onAuctionRefresh, onWalletRefresh, onSessionExpired }: Props) {
+export function AuctionBid({ auction, signedIn, sessionSignal, ownsMember, retryDeadlines, auctionRefreshFailed, auctionRetryBlocked,
+  canStartBid, confirmBidPhase, onAuctionRefresh, onMemberVerified, onAccountChanged, onSessionExpired }: Props) {
   const { auctionId, startingBidGold, highestBidGold } = auction;
   const canBid = canStartBid();
   const minimum = highestBidGold === null ? startingBidGold : highestBidGold + 1;
@@ -58,7 +66,7 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
   const [wallet, setWallet] = useState<Awaited<ReturnType<typeof fetchBidWallet>>>(null);
   const [busy, setBusy] = useState(false);
   const [pendingBid, setPendingBid] = useState<PendingBid | null>(null);
-  const [checkingRecovery, setCheckingRecovery] = useState(false);
+  const [checkingRecovery, setCheckingRecovery] = useState(true);
   const [recoveryAttempt, setRecoveryAttempt] = useState(0);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
   const [amount, setAmount] = useState('');
@@ -74,21 +82,30 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
   useEffect(() => {
     if (!signedIn) return;
     const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, sessionSignal]);
     queueMicrotask(async () => {
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       setPendingBid(null);
       setRecoveryFailed(false);
       setCheckingRecovery(true);
       try {
         if (!hasPendingBid(auctionId)) return;
-        const csrf = await fetchBidCsrf(controller.signal);
-        if (controller.signal.aborted) return;
+        const csrf = await fetchBidCsrf(signal);
+        if (signal.aborted) return;
+        if (!ownsMember(csrf.memberId)) {
+          onAccountChanged();
+          return;
+        }
         const recovered = readPendingBid(auctionId, csrf.memberId);
         setPendingBid(recovered);
-        // 새로고침 후에는 서버 계약의 1초 대기를 다시 적용한다.
-        if (recovered) setRetryAt(Date.now() + 1_000);
+        // 이전 응답의 대기 시각이 있으면 모달을 다시 열 때도 같은 시각을 적용한다.
+        if (recovered) {
+          const now = Date.now();
+          const recoveryWait = retryDeadlines.get(retryKey(recovered)) ?? now + 1_000;
+          setRetryAt(recoveryWait > now ? recoveryWait : null);
+        }
       } catch (error) {
-        if (!controller.signal.aborted) {
+        if (!signal.aborted) {
           if (error instanceof AuthRequestError && error.code === 'AUTH_REQUIRED') {
             setOpen(false);
             onSessionExpired();
@@ -97,11 +114,11 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
           }
         }
       } finally {
-        if (!controller.signal.aborted) setCheckingRecovery(false);
+        if (!signal.aborted) setCheckingRecovery(false);
       }
     });
     return () => controller.abort();
-  }, [auctionId, onSessionExpired, recoveryAttempt, signedIn]);
+  }, [auctionId, onAccountChanged, onSessionExpired, ownsMember, recoveryAttempt, retryDeadlines, sessionSignal, signedIn]);
 
   useEffect(() => {
     if (retryAt === null) return;
@@ -109,24 +126,8 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
     return () => window.clearTimeout(timer);
   }, [retryAt]);
 
-  function requireLogin() {
-    setOpen(false);
-    setPendingBid(null);
-    setNotice('세션이 만료됐습니다. 로그인해 주세요.');
-    onSessionExpired();
-  }
-
-  function accountChanged() {
-    setOpen(false);
-    setPendingBid(null);
-    setAccepted(null);
-    setNotice('현재 로그인한 계정을 확인해 주세요.');
-    setRecoveryAttempt(attempt => attempt + 1);
-    onWalletRefresh();
-  }
-
   async function openBid() {
-    if (!signedIn || sending.current) return;
+    if (!signedIn || sessionSignal.aborted || sending.current) return;
     sending.current = true;
     setBusy(true);
     setAmount('');
@@ -136,29 +137,36 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
       // 새 입찰은 상세를 갱신하고, 미확정 입찰은 마감 뒤에도 원래 요청으로 확인한다.
       if (!recorded) {
         const latest = await onAuctionRefresh();
-        if (latest?.phase !== 'BIDDING' || latest.highestBidGold === maximumBid) return;
+        if (sessionSignal.aborted || latest?.phase !== 'BIDDING' || latest.highestBidGold === maximumBid) return;
       }
-      const currentWallet = await fetchBidWallet(recorded?.memberId);
+      const currentWallet = await fetchBidWallet(recorded?.memberId, sessionSignal);
+      if (sessionSignal.aborted) return;
       if (!currentWallet) {
-        accountChanged();
+        onAccountChanged();
         return;
       }
       if (!recorded && !canStartBid()) return;
-      if (wallet && currentWallet.memberId !== wallet.memberId) setAccepted(null);
+      if (!ownsMember(currentWallet.memberId)) {
+        setAccepted(null);
+        setRestriction(null);
+        setRetryAt(null);
+      }
+      onMemberVerified(currentWallet.memberId, sessionSignal);
       setWallet(currentWallet);
       setOpen(true);
     } catch (error) {
-      if (error instanceof AuthRequestError && error.code === 'AUTH_REQUIRED') requireLogin();
+      if (sessionSignal.aborted) return;
+      if (error instanceof AuthRequestError && error.code === 'AUTH_REQUIRED') onSessionExpired();
       else setNotice('입찰을 준비하지 못했습니다. 다시 시도해 주세요.');
     } finally {
       sending.current = false;
-      setBusy(false);
+      if (!sessionSignal.aborted) setBusy(false);
     }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!signedIn || !wallet || sending.current || (retryAt !== null && Date.now() < retryAt)) return;
+    if (!signedIn || sessionSignal.aborted || !wallet || sending.current || (retryAt !== null && Date.now() < retryAt)) return;
     const gold = recorded?.amount ?? Number(amount);
     if (!recorded) {
       if (!canStartBid() || blocked) return;
@@ -179,14 +187,15 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
     setAccepted(null);
     let bid: PendingBid | null = null;
     try {
-      const csrf = await fetchBidCsrf();
+      const csrf = await fetchBidCsrf(sessionSignal);
+      if (sessionSignal.aborted) return;
       if (wallet.memberId !== csrf.memberId || (recorded && recorded.memberId !== csrf.memberId)) {
-        accountChanged();
+        onAccountChanged();
         return;
       }
       const previous = readPendingBid(auctionId, csrf.memberId);
       if (recorded && (previous?.requestId !== recorded.requestId || previous.amount !== recorded.amount)) {
-        accountChanged();
+        onAccountChanged();
         return;
       }
       if (!recorded && previous) {
@@ -195,21 +204,35 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
         return;
       }
       if (!recorded && !(await confirmBidPhase())) return;
+      if (sessionSignal.aborted) return;
       const request = previous ?? { auctionId, memberId: csrf.memberId, requestId: crypto.randomUUID(), amount: gold };
       savePendingBid(request);
       bid = request;
       setPendingBid(request);
 
-      const acceptedAmount = await postBid(request, csrf);
+      const acceptedAmount = await postBid(request, csrf, sessionSignal);
+      if (sessionSignal.aborted) return;
+      // 응답이 늦어지는 동안 세션이 바뀌었다면 성공 안내를 표시하지 않고 같은 요청의 복구를 남긴다.
+      const session = await checkSession(sessionSignal);
+      if (sessionSignal.aborted) return;
+      if (session.status === 'anonymous') {
+        onSessionExpired();
+        return;
+      }
+      if (session.memberId !== request.memberId) {
+        onAccountChanged();
+        return;
+      }
       clearPendingBid(request);
+      retryDeadlines.delete(retryKey(request));
       setPendingBid(null);
       setAccepted(acceptedAmount);
       setOpen(false);
       void onAuctionRefresh();
-      onWalletRefresh();
     } catch (error) {
+      if (sessionSignal.aborted) return;
       if (error instanceof AuthRequestError && error.code === 'AUTH_REQUIRED') {
-        requireLogin();
+        onSessionExpired();
         return;
       }
       if (!bid) {
@@ -218,11 +241,13 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
       }
       if (error instanceof AuthRequestError && error.code === 'AUTH_CSRF_INVALID') {
         try {
-          const csrf = await fetchBidCsrf();
-          if (csrf.memberId !== bid.memberId) accountChanged();
+          const csrf = await fetchBidCsrf(sessionSignal);
+          if (sessionSignal.aborted) return;
+          if (csrf.memberId !== bid.memberId) onAccountChanged();
           else setNotice('보안 토큰을 갱신했습니다. 같은 금액으로 다시 제출해 주세요.');
         } catch (refreshError) {
-          if (refreshError instanceof AuthRequestError && refreshError.code === 'AUTH_REQUIRED') requireLogin();
+          if (sessionSignal.aborted) return;
+          if (refreshError instanceof AuthRequestError && refreshError.code === 'AUTH_REQUIRED') onSessionExpired();
           else setNotice('보안 토큰을 갱신하지 못했습니다. 다시 시도해 주세요.');
         }
         return;
@@ -235,6 +260,7 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
           return;
         }
         clearPendingBid(bid);
+        retryDeadlines.delete(retryKey(bid));
         setPendingBid(null);
         setNotice(refused.message);
         if (refused.action === 'edit') setAmountError(refused.message);
@@ -244,11 +270,13 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
         if (refused.action === 'price' || refused.action === 'phase' || refused.action === 'highest') void onAuctionRefresh();
         if (refused.action === 'wallet') {
           try {
-            const currentWallet = await fetchBidWallet(bid.memberId);
+            const currentWallet = await fetchBidWallet(bid.memberId, sessionSignal);
+            if (sessionSignal.aborted) return;
             if (currentWallet) setWallet(currentWallet);
-            else accountChanged();
+            else onAccountChanged();
           } catch (refreshError) {
-            if (refreshError instanceof AuthRequestError && refreshError.code === 'AUTH_REQUIRED') requireLogin();
+            if (sessionSignal.aborted) return;
+            if (refreshError instanceof AuthRequestError && refreshError.code === 'AUTH_REQUIRED') onSessionExpired();
             else {
               setOpen(false);
               setNotice('가용 Gold를 다시 불러오지 못했습니다. 입찰 화면을 다시 열어 주세요.');
@@ -265,16 +293,21 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
         return;
       }
       const seconds = error instanceof AuthRequestError ? error.retrySeconds : 0;
-      if (seconds > 0) setRetryAt(Date.now() + seconds * 1_000);
+      if (seconds > 0) {
+        const deadline = Date.now() + seconds * 1_000;
+        retryDeadlines.set(retryKey(bid), deadline);
+        setRetryAt(deadline);
+      }
       setNotice('입찰 접수 여부를 확인 중입니다. 같은 금액으로 다시 제출해 주세요.');
     } finally {
       sending.current = false;
-      setBusy(false);
+      if (!sessionSignal.aborted) setBusy(false);
     }
   }
 
+  if (!signedIn || sessionSignal.aborted) return null;
   const newBidAvailable = canBid && minimum <= maximumBid;
-  const showTrigger = signedIn && !checkingRecovery && !recoveryFailed && (recorded || newBidAvailable);
+  const showTrigger = !checkingRecovery && !recoveryFailed && (recorded || newBidAvailable);
   const phaseCheckFailed = auction.phase === 'BIDDING' && auctionRefreshFailed;
 
   return (
@@ -284,21 +317,21 @@ export function AuctionBid({ auction, signedIn, auctionRefreshFailed, auctionRet
           {recorded ? '미확정 입찰 확인' : '입찰하기'}
         </button>
       )}
-      {signedIn && canBid && !recorded && minimum > maximumBid && <p>입찰 금액이 상한에 도달했습니다.</p>}
-      {signedIn && recoveryFailed && (
+      {canBid && !recorded && minimum > maximumBid && <p>입찰 금액이 상한에 도달했습니다.</p>}
+      {recoveryFailed && (
         <>
           <p role="alert">미확정 입찰을 확인하지 못했습니다.</p>
           <button type="button" onClick={() => setRecoveryAttempt(attempt => attempt + 1)}>입찰 정보 다시 확인</button>
         </>
       )}
-      {accepted !== null && signedIn && (
+      {accepted !== null && (
         <div>
           <p role="status">입찰 접수 완료 · {money(accepted)}</p>
           <a className="market-back" href={myBidsPath}>내 입찰 내역</a>
         </div>
       )}
-      {(!open || !signedIn) && notice && <p role="alert">{notice}</p>}
-      {open && signedIn && wallet && (
+      {!open && notice && <p role="alert">{notice}</p>}
+      {open && wallet && (
         <dialog className="market-action-dialog" ref={showDialog} aria-labelledby="bid-title" onCancel={event => {
           event.preventDefault();
           if (!sending.current) setOpen(false);

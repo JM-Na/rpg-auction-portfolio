@@ -15,6 +15,41 @@ function search(request) {
   return new URL(request.url()).search;
 }
 
+for (const [path, api, firstItem, secondItem, firstLabel, secondLabel] of [
+  ['/account/bids', bidsApi, oldBid, newBid, '경매 #7', '경매 #8'],
+  ['/account/inventory', itemsApi, oldItem, newItem, oldItem.itemName, newItem.itemName],
+]) {
+  test(path + '에서 첫 페이지 응답이 늦으면 최신 회원을 확인한 뒤 표시한다', async ({ page }) => {
+    let memberId = '10';
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    await page.route('**/auth/csrf', route => route.fulfill({ json: {
+      headerName: 'X-CSRF-TOKEN', token: 'test-csrf', memberId,
+    } }));
+    await page.route(api, async route => {
+      const fetchedFor = memberId;
+      if (fetchedFor === '10') {
+        started.resolve();
+        await finish.promise;
+      }
+      return sendPage(route, fetchedFor, fetchedFor === '10' ? [firstItem] : [secondItem]);
+    });
+
+    try {
+      await page.goto(path);
+      await started.promise;
+      memberId = '11';
+    } finally {
+      finish.resolve();
+    }
+    await expect(page.getByRole('button', { name: '다시 시도' })).toBeVisible();
+    await expect(page.getByRole('listitem')).toHaveCount(0);
+    await expect(page.getByText(firstLabel, { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '다시 시도' }).click();
+    await expect(page.getByRole('listitem').getByRole('heading')).toHaveText(secondLabel);
+  });
+}
+
 test('다른 탭에서 로그아웃하고 로그인하면 이전 회원의 목록과 진행 중인 조회를 버린다', async ({ page: bids, context }) => {
   const inventory = await context.newPage();
   const slowInventory = await context.newPage();
@@ -114,6 +149,9 @@ test('세션 알림을 받지 못해도 탭으로 돌아오면 기존 목록을 
   let loggedIn = true;
   await page.clock.install({ time: new Date('2026-11-25T04:00:00Z') });
   await page.clock.pauseAt(new Date('2026-11-25T04:01:00Z'));
+  await page.route('**/auth/csrf', route => route.fulfill({ json: {
+    headerName: 'X-CSRF-TOKEN', token: 'test-csrf', memberId: loggedIn ? '10' : undefined,
+  } }));
   await page.route(itemsApi, route => {
     const query = search(route.request());
     requests.push(query);
@@ -138,5 +176,5 @@ test('세션 알림을 받지 못해도 탭으로 돌아오면 기존 목록을 
   expect(requests).toEqual(['', '?cursor=old-items-cursor']);
   await page.clock.runFor(1);
   await expect(page.getByRole('alert')).toHaveText('인벤토리를 보려면 로그인해 주세요.');
-  expect(requests).toEqual(['', '?cursor=old-items-cursor', '']);
+  expect(requests).toEqual(['', '?cursor=old-items-cursor']);
 });

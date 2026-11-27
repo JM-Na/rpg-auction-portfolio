@@ -4,8 +4,8 @@ import { InventorySales, type InventoryItem } from './InventorySales';
 import { useAccountPage } from './useAccountPage';
 import '../market/market.css';
 
-function fetchInventory(cursor: string | null, signal: AbortSignal) {
-  return fetchAccountPage<InventoryItem>('/me/items', 'INVENTORY_QUERY_INVALID_REQUEST', cursor, signal);
+function fetchInventory(cursor: string | null, signal: AbortSignal, previousMember?: string) {
+  return fetchAccountPage<InventoryItem>('/me/items', 'INVENTORY_QUERY_INVALID_REQUEST', cursor, signal, previousMember);
 }
 
 export function MyInventoryPage() {

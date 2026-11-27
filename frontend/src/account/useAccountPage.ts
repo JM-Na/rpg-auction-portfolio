@@ -47,15 +47,18 @@ export function useAccountPage<Item>(
     }
 
     try {
-      let page = await readPage(cursor, controller.signal, memberId);
-      if (controller.signal.aborted) return;
-      if (cursor !== null && memberId !== page.memberId) {
-        // 다른 회원의 응답에 사용한 커서는 현재 회원의 첫 페이지를 가리키지 않는다.
+      let page: AccountPage<Item>;
+      try {
+        page = await readPage(cursor, controller.signal, memberId);
+      } catch (error) {
+        if (cursor === null || !(error instanceof AccountPageError) || error.kind !== 'member-changed') throw error;
+        if (controller.signal.aborted) return;
+        // 회원이 바뀌었다면 기존 커서를 지우고 새 회원의 첫 페이지부터 검증한다.
         cursor = null;
         setView({ status: 'loading' });
         page = await readPage(cursor, controller.signal);
-        if (controller.signal.aborted) return;
       }
+      if (controller.signal.aborted) return;
       setView(previous => ({
         status: 'ready',
         memberId: page.memberId,
@@ -82,13 +85,14 @@ export function useAccountPage<Item>(
         }, failure.retrySeconds * 1_000);
         retry.current = { timer };
       }
-      if (keepView && failure?.kind !== 'session-unverified') {
+      const clearView = failure?.kind === 'session-unverified' || failure?.kind === 'member-changed';
+      if (keepView && !clearView) {
         // 조회 실패 중에도 입력은 숨긴 채 유지하고, 재조회 결과로 회원을 확인한다.
         setSessionCheck('failed');
         return;
       }
       setSessionCheck(null);
-      setView(previous => failure?.kind !== 'session-unverified' && cursor !== null && previous.status === 'ready'
+      setView(previous => !clearView && cursor !== null && previous.status === 'ready'
         ? { ...previous, more: failure?.kind === 'invalid-cursor' ? 'invalid-cursor' : 'failed' }
         : { status: 'failed' });
     } finally {

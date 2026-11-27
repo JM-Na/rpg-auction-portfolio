@@ -14,6 +14,14 @@ function query(route) {
   return new URL(route.request().url()).search;
 }
 
+function session(route, memberId) {
+  return route.fulfill({ json: { headerName: 'X-CSRF-TOKEN', token: 'login-csrf', memberId } });
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/auth/csrf', route => session(route, '7'));
+});
+
 test('문자열 경매 ID와 승인 정보를 표시하고 해당 경매 상세로 이동한다', async ({ page }) => {
   await page.route(api, route => sendPage(route, [recent]));
   await page.route(`**/auctions/${recent.auctionId}`, route => route.fulfill({ json: {
@@ -131,23 +139,21 @@ test('커서가 거절되면 첫 페이지에서 내역을 다시 시작한다',
 
 test('더 보기에서 만료된 세션을 비우고 다른 회원으로 로그인하면 첫 페이지를 다시 조회한다', async ({ page }) => {
   const requests = [];
-  let session = 'first';
+  let account = 'first';
   await page.route(api, route => {
-    requests.push([session, query(route)]);
-    if (session === 'expired') return route.fulfill({ status: 401, json: { code: 'AUTH_REQUIRED' } });
-    return session === 'first' ? sendPage(route, [recent], cursor) : sendPage(route, [earlier], null, '8');
+    requests.push([account, query(route)]);
+    if (account === 'expired') return route.fulfill({ status: 401, json: { code: 'AUTH_REQUIRED' } });
+    return account === 'first' ? sendPage(route, [recent], cursor) : sendPage(route, [earlier], null, '8');
   });
-  await page.route('**/auth/csrf', route => route.fulfill({ json: {
-    headerName: 'X-CSRF-TOKEN', token: 'login-csrf', memberId: session === 'second' ? '8' : undefined,
-  } }));
+  await page.route('**/auth/csrf', route => session(route, account === 'first' ? '7' : account === 'second' ? '8' : undefined));
   await page.route('**/auth/login', route => {
-    session = 'second';
+    account = 'second';
     return route.fulfill({ status: 200, json: {} });
   });
 
   await page.goto(path);
   await expect(page.getByRole('listitem')).toContainText(`경매 #${recent.auctionId}`);
-  session = 'expired';
+  account = 'expired';
   await page.getByRole('button', { name: '더 보기' }).click();
   await expect(page.getByRole('listitem')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
@@ -159,7 +165,7 @@ test('더 보기에서 만료된 세션을 비우고 다른 회원으로 로그�
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expect(page).toHaveURL(path);
   await expect(page.getByRole('listitem')).toHaveText(/경매 #81.*300 Gold/);
-  expect(requests).toEqual([['first', ''], ['expired', `?cursor=${cursor}`], ['second', '']]);
+  expect(requests).toEqual([['first', ''], ['second', '']]);
 });
 
 test('뒤로 가기 캐시로 복귀하면 기존 목록과 대기 중이던 응답을 버리고 세션을 다시 확인한다', async ({ page }) => {
@@ -187,10 +193,11 @@ test('뒤로 가기 캐시로 복귀하면 기존 목록과 대기 중이던 응
   await expect(page.getByRole('listitem')).toHaveCount(0);
 });
 
-test('더 보기가 다른 회원의 200 응답을 받으면 이전 내역을 비우고 새 회원의 첫 페이지를 조회한다', async ({ page }) => {
+test('더 보기 전 회원이 바뀌면 기존 커서를 보내지 않고 새 회원의 첫 페이지를 조회한다', async ({ page }) => {
   const requests = [];
   const newerPage = Promise.withResolvers();
   let changed = false;
+  await page.route('**/auth/csrf', route => session(route, changed ? '8' : '7'));
   await page.route(api, async route => {
     const search = query(route);
     requests.push(search);
@@ -205,7 +212,7 @@ test('더 보기가 다른 회원의 200 응답을 받으면 이전 내역을 �
   changed = true;
   try {
     await page.getByRole('button', { name: '더 보기' }).click();
-    await expect.poll(() => requests).toEqual(['', `?cursor=${cursor}`, '']);
+    await expect.poll(() => requests).toEqual(['', '']);
     await expect(page.getByRole('status')).toHaveText('입찰 내역을 불러오는 중입니다.');
     await expect(page.getByRole('listitem')).toHaveCount(0);
   } finally {

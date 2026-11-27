@@ -70,6 +70,144 @@ async function enterBid(page, amount = '350') {
   await page.getByLabel('입찰 금액', { exact: true }).fill(amount);
 }
 
+function announceSession(page, change) {
+  return page.evaluate(event => {
+    const channel = new BroadcastChannel('rpg-auction-session');
+    channel.postMessage(event);
+    channel.close();
+  }, change);
+}
+
+function returnToTab(page) {
+  return page.evaluate(() => {
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  });
+}
+
+test('다른 탭에서 로그아웃하면 열린 복구 정보를 지우고 같은 회원만 저장한 입찰을 다시 확인한다', async ({ page, context }) => {
+  const state = await setup(page);
+  const other = await context.newPage();
+  await other.goto('/login');
+  await page.addInitScript(({ key, bid }) => sessionStorage.setItem(key, JSON.stringify(bid)),
+    { key: storageKey, bid: { auctionId, memberId: '7', requestId, amount: 350 } });
+  await page.goto(path);
+  await button(page, '미확정 입찰 확인').click();
+  await expect(page.getByText('원래 입찰 금액 350 Gold')).toBeVisible();
+
+  state.memberId = null;
+  await announceSession(other, 'logout');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '로그인', exact: true })).toBeVisible();
+  expect((await savedBid(page)).requestId).toBe(requestId);
+  state.memberId = '8';
+  state.gold = 450;
+  await announceSession(other, 'login');
+  await button(page, '입찰하기').click();
+  await expect(page.getByText('가용 Gold 450 Gold')).toBeVisible();
+  await expect(page.getByText('원래 입찰 금액 350 Gold')).toHaveCount(0);
+
+  state.memberId = '7';
+  await announceSession(other, 'login');
+  await button(page, '미확정 입찰 확인').click();
+  await expect(page.getByText('원래 입찰 금액 350 Gold')).toBeVisible();
+  expect((await savedBid(page)).requestId).toBe(requestId);
+  expect(state.posts).toHaveLength(0);
+});
+
+test('탭 복귀 때 잔액과 입력을 숨기고 같은 회원일 때만 복원한다', async ({ page }) => {
+  const state = await setup(page);
+  const checked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.goto(path);
+  await enterBid(page, '375');
+  await page.route('**/me/wallet', async route => {
+    checked.resolve();
+    await release.promise;
+    await route.fulfill({ json: { memberId: '7', availableGold: 1000 } });
+  }, { times: 1 });
+  try {
+    await returnToTab(page);
+    await checked.promise;
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('가용 Gold 1,000 Gold')).toHaveCount(0);
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole('dialog').getByLabel('입찰 금액')).toHaveValue('375');
+  state.memberId = null;
+  await returnToTab(page);
+  await expect(page.getByRole('link', { name: '로그인', exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText('가용 Gold 1,000 Gold')).toHaveCount(0);
+  expect(state.posts).toHaveLength(0);
+});
+
+test('세션 전환 중에 끝난 이전 지갑 조회는 모달을 다시 열지 않는다', async ({ page, context }) => {
+  const state = await setup(page);
+  const other = await context.newPage();
+  await other.goto('/login');
+  await page.goto(path);
+  await expect(page.getByText('로그인 상태', { exact: true })).toBeVisible();
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route('**/me/wallet', async route => {
+    started.resolve();
+    await release.promise;
+    await route.fulfill({ json: { memberId: '7', availableGold: 1000 } });
+  }, { times: 1 });
+  try {
+    await button(page, '입찰하기').click();
+    await started.promise;
+    const cancelled = page.waitForEvent('requestfailed', request => new URL(request.url()).pathname === '/me/wallet');
+    state.memberId = '8';
+    state.gold = 450;
+    await announceSession(other, 'login');
+    await cancelled;
+    await expect(button(page, '입찰하기')).toBeEnabled();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await button(page, '입찰하기').click();
+  await expect(page.getByText('가용 Gold 450 Gold')).toBeVisible();
+  await expect(page.getByText('가용 Gold 1,000 Gold')).toHaveCount(0);
+});
+
+test('입찰 응답 전에 세션이 바뀌면 이전 성공 안내를 표시하지 않고 복구 기록을 유지한다', async ({ page, context }) => {
+  const state = await setup(page);
+  const other = await context.newPage();
+  await other.goto('/login');
+  const submitted = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  state.respond = async (route, payload) => {
+    submitted.resolve();
+    await reply.promise;
+    return accept(route, payload);
+  };
+  await page.goto(path);
+  try {
+    await enterBid(page);
+    await button(page, '입찰 제출').click();
+    await submitted.promise;
+    const cancelled = page.waitForEvent('requestfailed', request => request.method() === 'POST');
+    state.memberId = '8';
+    await announceSession(other, 'login');
+    await cancelled;
+    await expect(button(page, '입찰하기')).toBeEnabled();
+  } finally {
+    reply.resolve();
+  }
+  await expect(page.getByText('입찰 접수 완료 · 350 Gold')).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect((await savedBid(page)).requestId).toBe(state.posts[0].payload.requestId);
+  state.memberId = '7';
+  await announceSession(other, 'login');
+  await button(page, '미확정 입찰 확인').click();
+  await expect(page.getByText('원래 입찰 금액 350 Gold')).toBeVisible();
+  expect(state.posts).toHaveLength(1);
+});
+
 test('가격 검증과 중복 제출 방지 후 입찰 성공, 최고가와 지갑을 갱신한다', async ({ page }) => {
   const state = await setup(page);
   let complete;
@@ -331,18 +469,55 @@ test('지갑 조회와 복구 사이에 세션이 만료되면 로그인으로 �
   expect((await savedBid(page)).requestId).toBe(requestId);
 });
 
-test('503 Retry-After 뒤 같은 ID와 금액을 보낸다', async ({ page }) => {
-  const state = await setup(page);
+test('탭에 돌아와도 503 Retry-After를 지킨 뒤 같은 ID와 금액을 보낸다', async ({ page }) => {
+  const now = new Date();
+  await page.clock.install({ time: now });
+  const state = await setup(page, now.getTime());
   state.respond = (route, payload) => state.posts.length === 1
-    ? problem(route, 503, 'BID_PROCESSING_TIMEOUT', { 'Retry-After': '1' }) : accept(route, payload);
+    ? problem(route, 503, 'BID_PROCESSING_TIMEOUT', { 'Retry-After': '4' }) : accept(route, payload);
   await page.goto(path);
   await enterBid(page);
   await button(page, '입찰 제출').click();
   await expect(button(page, '같은 요청으로 다시 제출')).toBeDisabled();
   await expect(page.getByRole('alert')).toContainText('입찰 접수 여부를 확인 중');
+  await returnToTab(page);
+  await expect.poll(() => state.tokens).toBeGreaterThan(3);
+  await page.clock.fastForward(1_500);
+  await expect(button(page, '같은 요청으로 다시 제출')).toBeDisabled();
+  await page.clock.fastForward(4_000);
   await expect(button(page, '같은 요청으로 다시 제출')).toBeEnabled();
   expect(state.posts).toHaveLength(1);
   await button(page, '같은 요청으로 다시 제출').click();
+  await expect(page.getByText('입찰 접수 완료 · 350 Gold')).toBeVisible();
+  expect(state.posts[0].payload).toEqual(state.posts[1].payload);
+});
+
+test('뒤로 가기 캐시에서 복원해도 최초 입찰 Retry-After가 끝나야 재제출할 수 있다', async ({ page }) => {
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1_000));
+  const state = await setup(page, now.getTime());
+  state.respond = (route, payload) => state.posts.length === 1
+    ? problem(route, 503, 'BID_PROCESSING_TIMEOUT', { 'Retry-After': '4' }) : accept(route, payload);
+  await page.goto(path);
+  await enterBid(page);
+  await button(page, '입찰 제출').click();
+  await expect(page.getByRole('alert')).toContainText('입찰 접수 여부를 확인 중');
+  await page.clock.runFor(300);
+
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await button(page, '미확정 입찰 확인').click();
+  const submit = button(page, '같은 요청으로 다시 제출');
+  await page.clock.runFor(3_699);
+  await expect(submit).toBeDisabled({ timeout: 500 });
+  expect(state.posts).toHaveLength(1);
+
+  await page.clock.runFor(1);
+  await expect(submit).toBeEnabled();
+  expect(state.posts).toHaveLength(1);
+  await submit.click();
   await expect(page.getByText('입찰 접수 완료 · 350 Gold')).toBeVisible();
   expect(state.posts[0].payload).toEqual(state.posts[1].payload);
 });
