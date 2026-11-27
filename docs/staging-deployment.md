@@ -181,3 +181,23 @@ Spring 시작 로그에서 Flyway 검증 결과와 복원된 스키마 버전을
 - 판매자와 낙찰자로 각각 재로그인한 뒤 판매 목록·입찰 내역·지갑·인벤토리 응답이 백업 전과 일치했다. 낙찰가는 500 Gold였고 가용·예약·총 Gold는 판매자 1,500·0·1,500, 낙찰자 500·0·500이었다. 같은 아이템 ID가 낙찰자 인벤토리에 한 건만 표시됐고 DB 소유자도 일치했다.
 - 복원 후 다시 조회한 원본의 컨테이너·볼륨과 거래·지갑·아이템 데이터도 백업 전과 일치했다. 검증 서비스를 종료하고 백업 파일과 두 볼륨을 보존했다.
 - 같은 거래 데이터로 위 스트리밍 명령을 새 검증 프로젝트에서 두 번 실행했다. 정상 경로와 서비스 기동 후 HTTPS 확인을 실패시킨 경로 모두 DB 컨테이너에 덤프가 남지 않았다. 출력된 이름으로 각 복원 서비스만 종료하고 호스트 백업과 볼륨을 보존했다.
+
+## PostgreSQL 클라이언트 의존성 확인
+
+Spring Boot 4.1.2 BOM이 선택한 R2DBC PostgreSQL `1.1.3.RELEASE`는 배포된 POM에서 SCRAM 3.2를 선언한다. 확인 당시 최신 드라이버 릴리스가 이 버전이어서 `scram-client`와 `scram-common`에 런타임 제약을 걸어 둘 다 3.4로 올렸다. 공급사 권고의 최소 수정 버전은 3.3이며, 3.4에는 후속 호환성 수정도 포함된다. BOM이 선택하는 드라이버가 수정 버전의 두 모듈을 가져오면 제약 제거 후 다시 검증한다. [드라이버 POM](https://repo.maven.apache.org/maven2/org/postgresql/r2dbc-postgresql/1.1.3.RELEASE/r2dbc-postgresql-1.1.3.RELEASE.pom) · [OnGres 권고](https://github.com/ongres/scram/security/advisories/GHSA-p9jg-fcr6-3mhf) · [SCRAM 변경 이력](https://github.com/ongres/scram/blob/main/CHANGELOG.md)
+
+Windows에서 아래 명령으로 런타임 선택 버전을 확인한다. Linux에서는 `bash ./gradlew`를 사용한다. `version`에는 출력에서 선택된 버전을 넣어 두 Maven 모듈을 각각 조회한다. 이 변경에서는 OSV가 3.2의 두 모듈에 `GHSA-p9jg-fcr6-3mhf`를 반환했고, 3.4 조회에서는 해당 권고를 반환하지 않았다. [OSV 권고](https://osv.dev/vulnerability/GHSA-p9jg-fcr6-3mhf) · [이슈 #119](https://github.com/JM-Na/rpg-auction/issues/119)
+
+```powershell
+.\gradlew.bat --no-daemon dependencyInsight --configuration runtimeClasspath --dependency com.ongres.scram
+$version = '3.4'
+foreach ($artifact in @('scram-client', 'scram-common')) {
+    $body = @{ version = $version; package = @{ ecosystem = 'Maven'; name = "com.ongres.scram:$artifact" } }
+    Invoke-RestMethod -Uri 'https://api.osv.dev/v1/query' -Method Post -ContentType 'application/json' `
+      -Body ($body | ConvertTo-Json -Depth 3) | ConvertTo-Json -Depth 8
+}
+```
+
+`.\gradlew.bat --no-daemon build`에서 SCRAM으로 설정한 PostgreSQL 17에 R2DBC로 연결하고, Flyway가 같은 DB에 마이그레이션을 적용하는지 확인한다. Spring Boot JAR의 `BOOT-INF/lib`에 두 모듈의 3.4 JAR이 포함됐는지 확인한 뒤 `npm --prefix frontend run test:smoke`로 그 JAR을 실제 PostgreSQL과 연결해 검증한다.
+
+현재 스테이징의 HTTPS는 브라우저와 Nginx 사이에 적용된다. Spring과 PostgreSQL은 내부 네트워크를 사용하며, Compose의 R2DBC·Flyway URL에는 DB TLS나 필수 채널 바인딩 설정이 없다. 이 권고의 직접 적용 범위는 엄격한 채널 바인딩을 요구하는 연결이며, 이번 갱신은 스테이징의 의존성 버전에 적용한다. [스테이징 Compose](../deploy/staging/compose.yaml) · [OnGres 적용 범위](https://github.com/ongres/scram/security/advisories/GHSA-p9jg-fcr6-3mhf)

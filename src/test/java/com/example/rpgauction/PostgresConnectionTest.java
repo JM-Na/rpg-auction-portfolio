@@ -35,7 +35,8 @@ class PostgresConnectionTest {
 
     @Container
     @ServiceConnection(type = {R2dbcConnectionDetails.class, FlywayConnectionDetails.class})
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17");
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17")
+            .withEnv("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256");
 
     @Autowired
     private DatabaseClient databaseClient;

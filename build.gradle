@@ -18,6 +18,8 @@ repositories {
     mavenCentral()
 }
 
+def scramVersion = '3.4'
+
 dependencies {
     // Spring Boot BOM으로 프레임워크와 드라이버의 의존성 버전을 맞춘다.
     implementation platform(SpringBootPlugin.BOM_COORDINATES)
@@ -32,6 +34,15 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-data-r2dbc'
     implementation 'org.springframework.boot:spring-boot-starter-flyway'
     implementation 'org.postgresql:r2dbc-postgresql'
+    // BOM의 R2DBC 드라이버가 가져오는 두 SCRAM 모듈을 같은 수정 버전으로 해석한다.
+    constraints {
+        runtimeOnly("com.ongres.scram:scram-client:$scramVersion") {
+            because 'GHSA-p9jg-fcr6-3mhf'
+        }
+        runtimeOnly("com.ongres.scram:scram-common:$scramVersion") {
+            because 'GHSA-p9jg-fcr6-3mhf'
+        }
+    }
     // Flyway의 PostgreSQL 지원과 JDBC 연결은 실행 중에 필요하다.
     runtimeOnly 'org.flywaydb:flyway-database-postgresql'
     runtimeOnly 'org.postgresql:postgresql'
