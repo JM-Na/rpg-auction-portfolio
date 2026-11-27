@@ -14,6 +14,7 @@
     "test:proxy": "node --test --test-timeout=15000 test/proxy.test.mjs",
     "test:ui": "playwright test",
     "test:smoke": "node test/smoke/bid.mjs",
+    "test:staging-release": "node test/smoke/staging-release.mjs",
     "build": "vite build",
     "check": "npm run lint && npm run typecheck && npm test && npm run build"
   },

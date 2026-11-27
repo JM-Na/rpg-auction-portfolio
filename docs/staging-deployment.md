@@ -92,6 +92,25 @@ test -s "$RPG_STAGING_RELEASE_DIR/app.jar" &&
 
 전환 시 잠시 접속이 중단된다. HTTPS 공개 목록과 로그인·본인 조회가 통과하면 새 릴리스를 사용한다. 문제가 있으면 기록한 이전 호환 릴리스 경로를 지정하고 같은 전환 순서를 실행한다. 이전 정적 파일과 기존 DB 행을 확인하고 다시 로그인해 본인 조회를 검사한다. 메모리 세션은 Spring 재시작 때 종료된다. 스키마 변경과 이전 앱이 호환되지 않는 경우 의도한 복구 지점과 쓰기 중단 여부를 확인한 뒤 별도 DB 복구 절차를 적용한다.
 
+### 릴리스 전환·롤백 리허설
+
+이전과 신규 릴리스의 커밋을 별도 작업 트리에 체크아웃하고, 각각 [첫 실행](#첫-실행)의 빌드 절차로 `releases/<전체 커밋 SHA>/app.jar`와 `web/`을 준비한다. 전환을 확인할 수 있도록 서로 다른 해시의 진입 JavaScript가 포함된 두 프론트 빌드를 고른다. 두 앱 릴리스가 전환 후의 DB 스키마에서 동작해야 한다.
+
+최신 작업 트리의 루트에서 실행한다. 로컬 Linux Docker 엔진과 Compose, OpenSSL, 프론트에서 고정한 Node.js, Playwright Chromium이 필요하다. 두 릴리스 경로에는 절대 경로를 사용한다.
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend exec -- playwright install --only-shell chromium
+npm --prefix frontend run test:staging-release -- \
+  "$staging_dir/releases/$previous_sha" "$staging_dir/releases/$next_sha"
+```
+
+- 실행마다 새 Compose 프로젝트와 PostgreSQL 볼륨, 루프백 HTTPS 포트를 사용한다. 이전 → 신규 → 이전 순서로 배포하면서 JAR 해시와 읽기 전용 마운트, `nginx -t`, 같은 DB 컨테이너·볼륨을 확인한다.
+- 원본 빌드를 복사한 뒤 두 HTML의 크기와 수정 시각을 맞춘다. 같은 Chromium 탭에서 현재 HTML·해시 JavaScript와 동일 출처 API를 확인한다. 전환과 롤백에서 이전 ETag와 수정 시각을 각각 보내도 현재 HTML이 200으로 응답하고 해시 자산이 1년 `immutable` 캐시를 유지하는지 확인한다.
+- 처음 배포에서 테스트 회원 두 명과 판매·입찰을 만들고, 해당 경매의 시각만 당겨 실제 Spring 배치가 정산하도록 한다. 롤백 후 두 회원으로 다시 로그인해 낙찰 결과, 입찰 기록, 양쪽 Gold 잔액과 같은 아이템의 소유권을 대조한다.
+
+실행 로그 경로는 시작 시 출력한다. `.gradle/staging-release-rehearsals/` 아래 해당 실행의 `result.log`에서 릴리스 SHA, 통과·실패 단계와 실패 원인을 확인한다. `compose.log`에는 전환 직전과 종료 시의 PostgreSQL·Spring·Nginx 로그가 남는다. 정상 종료와 검증 실패 시 실행이 시작한 서비스만 종료하고 검증용 PostgreSQL 볼륨을 보존한다. [이슈 #113](https://github.com/JM-Na/rpg-auction/issues/113)
+
 ## PostgreSQL 백업 복원 리허설
 
 같은 릴리스의 Spring JAR와 프론트 빌드를 사용해 백업을 별도 Compose 프로젝트의 빈 PostgreSQL 볼륨에 복원한다. 원본은 둔 채 판매자·낙찰자의 정산 완료 거래 한 건을 고르고, 낙찰가·확정 시각·입찰 내역, 두 계정의 가용·예약·총 Gold, 낙찰 아이템의 ID와 소유자를 기록한다. [이슈 #112](https://github.com/JM-Na/rpg-auction/issues/112)

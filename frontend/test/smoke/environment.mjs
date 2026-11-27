@@ -13,7 +13,7 @@ const loopback = '127.0.0.1';
 const database = 'rpg_auction_smoke';
 const run = promisify(execFile);
 
-async function resolveLocalDocker() {
+export async function resolveLocalDocker() {
   let endpoint = process.env.DOCKER_CONTEXT ? '' : process.env.DOCKER_HOST?.trim();
   if (!endpoint) {
     try {
@@ -27,7 +27,7 @@ async function resolveLocalDocker() {
     }
   }
   if (!/^unix:\/\/\/[^\r\n]+$/.test(endpoint) && !/^npipe:\/\/\/\/\.\/pipe\/[^/\r\n]+$/.test(endpoint)) {
-    throw new Error('입찰 스모크는 로컬 Docker 소켓 또는 Windows 명명된 파이프에서 실행해야 합니다.');
+    throw new Error('스모크는 로컬 Docker 소켓 또는 Windows 명명된 파이프에서 실행해야 합니다.');
   }
 
   const environment = { ...process.env };
@@ -154,6 +154,38 @@ async function startSpring(resources, signal, databasePort, password) {
   }
 }
 
+export function auctionFixtures(query) {
+  return {
+    async openAuction({ auctionId, sellerId, itemId }) {
+      assertTestIds(auctionId, sellerId, itemId);
+      // 등록 유예 5분을 기다리는 대신 이 실행에서 등록한 경매의 시각만 조정한다.
+      const sql = `UPDATE auctions SET listed_at = statement_timestamp() - interval '6 minutes',
+        starts_at = statement_timestamp() - interval '1 minute',
+        ends_at = statement_timestamp() - interval '1 minute' + interval '12 hours'
+        WHERE id = ${auctionId} AND seller_id = ${sellerId} AND item_id = ${itemId}
+          AND status = 'OPEN' AND current_bid_id IS NULL AND starts_at > statement_timestamp()
+        RETURNING id`;
+      if (await query(sql) !== auctionId) throw new Error('테스트 경매 한 건의 입찰 시작 시각을 조정하지 못했습니다.');
+    },
+    async expireAuction({ auctionId, sellerId, itemId, bidId, bidderId }) {
+      assertTestIds(auctionId, sellerId, itemId, bidId, bidderId);
+      // 승인된 입찰을 유효 기간 안에 두고, 마감 시각만 당겨 실제 정산 배치가 처리하게 한다.
+      const sql = `UPDATE auctions a SET ends_at = b.accepted_at + interval '1 microsecond'
+        FROM bids b
+        WHERE a.id = ${auctionId} AND a.seller_id = ${sellerId} AND a.item_id = ${itemId}
+          AND a.status = 'OPEN' AND a.ends_at > statement_timestamp()
+          AND a.current_bid_id = b.id AND b.auction_id = a.id AND b.id = ${bidId} AND b.bidder_id = ${bidderId}
+          AND a.starts_at <= b.accepted_at AND b.accepted_at + interval '1 microsecond' <= statement_timestamp()
+        RETURNING a.id`;
+      if (await query(sql) !== auctionId) throw new Error('테스트 경매 한 건의 마감 시각을 조정하지 못했습니다.');
+    },
+    async readItemOwner(itemId) {
+      assertTestIds(itemId);
+      return query(`SELECT owner_member_id FROM item_instances WHERE id = ${itemId}`);
+    },
+  };
+}
+
 export async function startEnvironment(resources, signal) {
   try {
     await access(jar);
@@ -243,29 +275,7 @@ export async function startEnvironment(resources, signal) {
         }, 30);
       });
     },
-    async openAuction({ auctionId, sellerId, itemId }) {
-      assertTestIds(auctionId, sellerId, itemId);
-      // 등록 유예 5분을 기다리는 대신 이 실행에서 등록한 경매의 시각만 조정한다.
-      const sql = `UPDATE auctions SET listed_at = statement_timestamp() - interval '6 minutes',
-        starts_at = statement_timestamp() - interval '1 minute',
-        ends_at = statement_timestamp() - interval '1 minute' + interval '12 hours'
-        WHERE id = ${auctionId} AND seller_id = ${sellerId} AND item_id = ${itemId}
-          AND status = 'OPEN' AND current_bid_id IS NULL AND starts_at > statement_timestamp()
-        RETURNING id`;
-      if (await query(sql) !== auctionId) throw new Error('테스트 경매 한 건의 입찰 시작 시각을 조정하지 못했습니다.');
-    },
-    async expireAuction({ auctionId, sellerId, itemId, bidId, bidderId }) {
-      assertTestIds(auctionId, sellerId, itemId, bidId, bidderId);
-      // 승인된 입찰을 유효 기간 안에 두고, 마감 시각만 당겨 실제 정산 배치가 처리하게 한다.
-      const sql = `UPDATE auctions a SET ends_at = b.accepted_at + interval '1 microsecond'
-        FROM bids b
-        WHERE a.id = ${auctionId} AND a.seller_id = ${sellerId} AND a.item_id = ${itemId}
-          AND a.status = 'OPEN' AND a.ends_at > statement_timestamp()
-          AND a.current_bid_id = b.id AND b.auction_id = a.id AND b.id = ${bidId} AND b.bidder_id = ${bidderId}
-          AND a.starts_at <= b.accepted_at AND b.accepted_at + interval '1 microsecond' <= statement_timestamp()
-        RETURNING a.id`;
-      if (await query(sql) !== auctionId) throw new Error('테스트 경매 한 건의 마감 시각을 조정하지 못했습니다.');
-    },
+    ...auctionFixtures(query),
     async expireAuctionWithoutBids({ auctionId, sellerId, itemId }) {
       assertTestIds(auctionId, sellerId, itemId);
       // 유예와 입찰 기간을 보존한 채 시각을 앞당긴다. 상태 변경은 실제 배치가 수행한다.
@@ -280,10 +290,6 @@ export async function startEnvironment(resources, signal) {
           AND NOT EXISTS (SELECT 1 FROM bids b WHERE b.auction_id = a.id)
         RETURNING a.id`;
       if (await query(sql) !== auctionId) throw new Error(`입찰 없는 테스트 경매 #${auctionId}의 마감 시각을 조정하지 못했습니다.`);
-    },
-    async readItemOwner(itemId) {
-      assertTestIds(itemId);
-      return query(`SELECT owner_member_id FROM item_instances WHERE id = ${itemId}`);
     },
   };
 }
