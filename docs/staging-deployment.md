@@ -91,3 +91,74 @@ test -s "$RPG_STAGING_RELEASE_DIR/app.jar" &&
 ```
 
 전환 시 잠시 접속이 중단된다. HTTPS 공개 목록과 로그인·본인 조회가 통과하면 새 릴리스를 사용한다. 문제가 있으면 기록한 이전 호환 릴리스 경로를 지정하고 같은 전환 순서를 실행한다. 이전 정적 파일과 기존 DB 행을 확인하고 다시 로그인해 본인 조회를 검사한다. 메모리 세션은 Spring 재시작 때 종료된다. 스키마 변경과 이전 앱이 호환되지 않는 경우 의도한 복구 지점과 쓰기 중단 여부를 확인한 뒤 별도 DB 복구 절차를 적용한다.
+
+## PostgreSQL 백업 복원 리허설
+
+같은 릴리스의 Spring JAR와 프론트 빌드를 사용해 백업을 별도 Compose 프로젝트의 빈 PostgreSQL 볼륨에 복원한다. 원본은 둔 채 판매자·낙찰자의 정산 완료 거래 한 건을 고르고, 낙찰가·확정 시각·입찰 내역, 두 계정의 가용·예약·총 Gold, 낙찰 아이템의 ID와 소유자를 기록한다. [이슈 #112](https://github.com/JM-Na/rpg-auction/issues/112)
+
+[첫 실행](#첫-실행)의 릴리스 경로, TLS 경로, `staging()`을 준비한다. `source_project`에 실행 중인 원본의 Compose 프로젝트 이름을 지정하고, `restore_port`는 원본과 다른 빈 루프백 포트로 지정한다. 복원 대상에서는 DB만 먼저 기동한다.
+
+```bash
+(
+  set -euo pipefail
+  : "${source_project:?원본 Compose 프로젝트 이름을 지정하세요}"
+  restore_project="rpg-auction-restore-$(date -u +%Y%m%d%H%M%S)-$$"
+  test "$source_project" != "$restore_project"
+  restore_port="${restore_port:-18444}"
+  archive=$(umask 077 && mktemp "$staging_dir/restore.XXXXXX.dump")
+  db_name=rpg_auction_staging
+  printf '복원 프로젝트 %s\n' "$restore_project"
+
+  source_staging() {
+    staging -p "$source_project" "$@"
+  }
+  restore_staging() {
+    RPG_STAGING_HTTPS_PORT="$restore_port" staging -p "$restore_project" "$@"
+  }
+  volume_name() {
+    docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$1"
+  }
+
+  source_db=$(source_staging ps -q db)
+  test -n "$source_db"
+  source_volume=$(volume_name "$source_db")
+  test -n "$source_volume"
+  if ! source_staging exec -T db pg_dump -Fc -U "$db_name" -d "$db_name" > "$archive" ||
+    [ ! -s "$archive" ]; then
+    rm -f -- "$archive"
+    printf '백업 생성에 실패했습니다.\n' >&2
+    exit 1
+  fi
+  printf '백업 파일 %s\n' "$archive"
+
+  restore_staging up -d --wait db
+  restore_db=$(restore_staging ps -q db)
+  test -n "$restore_db"
+  test "$source_db" != "$restore_db"
+  restore_volume=$(volume_name "$restore_db")
+  test "$restore_volume" = "${restore_project}_staging-db"
+  test "$source_volume" != "$restore_volume"
+  public_tables=$(restore_staging exec -T db psql -XAtq -v ON_ERROR_STOP=1 \
+    -U "$db_name" -d "$db_name" -c "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+  test "$public_tables" = 0
+
+  restore_staging exec -T db pg_restore --exit-on-error --single-transaction \
+    -U "$db_name" -d "$db_name" < "$archive"
+  restore_staging up -d --wait
+  curl --noproxy localhost --fail --cacert "$RPG_STAGING_TLS_DIR/cert.pem" \
+    "https://localhost:$restore_port/auctions?limit=1"
+  restore_staging logs --no-color app
+)
+```
+
+Spring 시작 로그에서 Flyway 검증 결과와 복원된 스키마 버전을 확인한다. 복원 주소를 브라우저에서 열고 판매자와 낙찰자가 각각 기존 계정으로 로그인한다. 판매 목록과 입찰 내역의 거래 결과, 지갑의 세 잔액, 인벤토리의 같은 아이템을 백업 전 기록과 대조한다. 원본의 컨테이너와 볼륨, 기준 거래와 잔액도 다시 확인한다. 검증이 끝났거나 중간에 실패하면 시작할 때 출력된 복원 프로젝트 이름으로 `staging -p <복원 프로젝트 이름> down`을 실행해 대상 서비스만 종료한다. 호스트의 완료된 백업 파일과 검증용 볼륨은 보존한다.
+
+### 복원 검증 기록
+
+2026-11-27 KST에 `d442126bec0d5e2595f0fe790adc499751c1a7b3`의 Spring JAR와 정적 프론트로 격리된 로컬 Linux에서 검증했다. [이슈 #112 결과](https://github.com/JM-Na/rpg-auction/issues/112#issuecomment-7207826413)
+
+- 원본 `rpg-auction-112-source-adf03ff6a7-1997_staging-db`에서 25,661바이트의 `adf03ff6a7-1997.dump`를 생성했다. 복사본의 SHA-256을 확인하고, 대상 `rpg-auction-112-restore-adf03ff6a7-1997_staging-db`의 빈 스키마에 단일 트랜잭션으로 복원했다.
+- 복원된 DB로 Spring이 기동했다. Flyway V1~V7의 적용 이력과 체크섬이 원본과 일치했고, HTTPS 경매 API는 200을 반환했다.
+- 판매자와 낙찰자로 각각 재로그인한 뒤 판매 목록·입찰 내역·지갑·인벤토리 응답이 백업 전과 일치했다. 낙찰가는 500 Gold였고 가용·예약·총 Gold는 판매자 1,500·0·1,500, 낙찰자 500·0·500이었다. 같은 아이템 ID가 낙찰자 인벤토리에 한 건만 표시됐고 DB 소유자도 일치했다.
+- 복원 후 다시 조회한 원본의 컨테이너·볼륨과 거래·지갑·아이템 데이터도 백업 전과 일치했다. 검증 서비스를 종료하고 백업 파일과 두 볼륨을 보존했다.
+- 같은 거래 데이터로 위 스트리밍 명령을 새 검증 프로젝트에서 두 번 실행했다. 정상 경로와 서비스 기동 후 HTTPS 확인을 실패시킨 경로 모두 DB 컨테이너에 덤프가 남지 않았다. 출력된 이름으로 각 복원 서비스만 종료하고 호스트 백업과 볼륨을 보존했다.
