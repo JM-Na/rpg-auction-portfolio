@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { inventoryPath, loginDestination, myBidsPath, mySalesPath, signupHref, walletPath } from '../market/marketRoutes';
+import { loginDestination, signupHref } from '../market/marketRoutes';
+import { AuthPageFrame, authDestinationLabel } from './AuthPageFrame';
 import { AuthRequestError, fetchCsrf, postLogin } from './authApi';
 import { SignupSessionLogout } from './SignupSessionLogout';
-import '../market/market.css';
 
 type Notice = { message: string; fields: string[]; retrySeconds: number };
 
@@ -17,11 +17,15 @@ function loginFailureMessage(error: unknown) {
 
 export function LoginPage() {
   const [destination] = useState(() => loginDestination(window.location.search));
-  const signupOutcome = new URLSearchParams(window.location.search).get('signup');
+  const [context] = useState(() => new URLSearchParams(window.location.search));
+  const signupOutcome = context.get('signup');
+  const sessionExpired = context.get('reason') === 'session-expired';
   const signupComplete = signupOutcome === 'complete';
   const fromSignup = signupComplete || signupOutcome === 'check';
   const csrf = useRef<Awaited<ReturnType<typeof fetchCsrf>> | null>(null);
   const pending = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
   const [busy, setBusy] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [needsLogout, setNeedsLogout] = useState(false);
@@ -33,6 +37,12 @@ export function LoginPage() {
     const timer = window.setTimeout(() => setRetryAt(null), Math.max(0, retryAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [retryAt]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const invalidField = formRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    (invalidField ?? noticeRef.current)?.focus();
+  }, [notice]);
 
   function showNotice(message: string, error?: unknown) {
     const problem = error instanceof AuthRequestError ? error : null;
@@ -122,56 +132,55 @@ export function LoginPage() {
   }
 
   const disabled = busy || retryAt !== null;
-  const destinationLabel = destination === '/market' ? '경매 목록으로'
-    : destination === myBidsPath ? '내 입찰 내역으로'
-    : destination === inventoryPath ? '내 인벤토리로'
-    : destination === walletPath ? '내 Gold 지갑으로'
-    : destination.split('?')[0] === mySalesPath ? '내 판매 경매로' : '경매 상세로';
+  const destinationLabel = authDestinationLabel(destination);
 
   return (
-    <main className="market">
-      <header className="market-heading">
-        <div className="market-heading-content">
-          <span className="market-brand">RPG 경매장</span>
-          <h1>로그인</h1>
-        </div>
-      </header>
-      <div className="market-content market-login-content">
-        <a className="market-back" href={destination}>{destinationLabel}</a>
-        <div className="market-login-panel">
-          {signupComplete && !authenticated && <p role="status">회원가입이 완료되었습니다. 로그인해 주세요.</p>}
-          {authenticated && notice && (
-            <button className="market-primary" type="button" disabled={disabled} onClick={() => void retryToken()}>
-              보안 토큰 다시 받기
-            </button>
-          )}
-          {!authenticated && !needsLogout && (
-            <form className="market-login-form" onSubmit={submit}>
-              <div>
-                <label htmlFor="login-id">로그인 ID</label>
-                <input id="login-id" name="loginId" autoComplete="username" readOnly={busy} required
-                  aria-invalid={notice?.fields.includes('loginId')} />
-              </div>
-              <div>
-                <label htmlFor="login-password">비밀번호</label>
-                <input id="login-password" type="password" name="password" autoComplete="current-password" readOnly={busy} required
-                  aria-invalid={notice?.fields.includes('password')} />
-              </div>
-              <button className="market-primary" type="submit" disabled={disabled}>로그인</button>
-            </form>
-          )}
-          {needsLogout && <SignupSessionLogout onDone={cleanupFailed => {
-            csrf.current = null;
-            setNeedsLogout(false);
-            showNotice(cleanupFailed ? '로그아웃했습니다. 저장된 경매 요청을 지우지 못했습니다.'
-              : '로그아웃했습니다. 가입한 계정으로 로그인해 주세요.');
-          }} />}
-          {!authenticated && !needsLogout && <p><a className="market-back" href={signupHref(destination)}>회원가입</a></p>}
-          {busy && <p role="status">{authenticated ? '로그인한 세션을 준비하는 중입니다.' : '로그인하는 중입니다.'}</p>}
-          {notice && <p role="alert">{notice.message}</p>}
-          {notice && retryAt !== null && <p>{notice.retrySeconds}초 후 다시 시도할 수 있습니다.</p>}
-        </div>
-      </div>
-    </main>
+    <AuthPageFrame title="로그인" backHref={destination} backLabel={destinationLabel}
+      destinationHint={`로그인하면 ${destinationLabel} 돌아갑니다.`}>
+      {sessionExpired && !fromSignup && !authenticated && (
+        <p className="auth-feedback">세션이 만료됐습니다. 다시 로그인해 주세요.</p>
+      )}
+      {signupComplete && !authenticated && (
+        <p className="auth-feedback" role="status">회원가입이 완료되었습니다. 로그인해 주세요.</p>
+      )}
+      {notice && (
+        <p className="auth-feedback" id="login-notice" ref={noticeRef} tabIndex={-1} role="alert">
+          {notice.message}
+        </p>
+      )}
+      {notice && retryAt !== null && <p className="auth-feedback">{notice.retrySeconds}초 후 다시 시도할 수 있습니다.</p>}
+      {authenticated && notice && (
+        <button className="market-primary" type="button" disabled={disabled} onClick={() => void retryToken()}>
+          보안 토큰 다시 받기
+        </button>
+      )}
+      {!authenticated && !needsLogout && (
+        <form className="market-login-form" ref={formRef} onSubmit={submit}>
+          <div>
+            <label htmlFor="login-id">로그인 ID</label>
+            <input id="login-id" name="loginId" autoComplete="username" readOnly={busy} required
+              aria-invalid={notice?.fields.includes('loginId')}
+              aria-describedby={notice?.fields.includes('loginId') ? 'login-notice' : undefined} />
+          </div>
+          <div>
+            <label htmlFor="login-password">비밀번호</label>
+            <input id="login-password" type="password" name="password" autoComplete="current-password" readOnly={busy} required
+              aria-invalid={notice?.fields.includes('password')}
+              aria-describedby={notice?.fields.includes('password') ? 'login-notice' : undefined} />
+          </div>
+          <button className="market-primary" type="submit" disabled={disabled}>로그인</button>
+        </form>
+      )}
+      {needsLogout && <SignupSessionLogout onDone={cleanupFailed => {
+        csrf.current = null;
+        setNeedsLogout(false);
+        showNotice(cleanupFailed ? '로그아웃했습니다. 저장된 경매 요청을 지우지 못했습니다.'
+          : '로그아웃했습니다. 가입한 계정으로 로그인해 주세요.');
+      }} />}
+      {!authenticated && !needsLogout && <p className="auth-alternate">
+        <a className="market-back" href={signupHref(destination)}>회원가입</a>
+      </p>}
+      {busy && <p role="status">{authenticated ? '로그인한 세션을 준비하는 중입니다.' : '로그인하는 중입니다.'}</p>}
+    </AuthPageFrame>
   );
 }

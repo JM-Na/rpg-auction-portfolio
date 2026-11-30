@@ -226,7 +226,8 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
             <div className="arsenal-detail-panel">
               <AuctionSummary auction={auction} phaseRef={phaseRef} />
               <div className="auction-detail-actions">
-                <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search)}
+                <DetailSession loginUrl={loginHref(window.location.pathname, window.location.search,
+                  sessionStatus === 'expired' ? 'session-expired' : undefined)}
                   status={sessionStatus} onRefresh={() => refreshSession()} onLogout={() => {
                     try {
                       clearPendingBids();

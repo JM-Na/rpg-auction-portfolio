@@ -45,6 +45,10 @@ export async function loginFrom(page, account, returnTo) {
   const baseURL = new URL(page.url()).origin;
   await page.getByRole('link', { name: '로그인', exact: true }).click();
   await expect(page).toHaveURL(baseURL + '/login?returnTo=' + encodeURIComponent(returnTo));
+  await completeLogin(page, account, returnTo);
+}
+
+async function completeLogin(page, account, returnTo) {
   try {
     await page.getByLabel('로그인 ID').fill(account.loginId);
     await page.getByLabel('비밀번호').fill(account.password);
@@ -65,7 +69,43 @@ export async function loginFrom(page, account, returnTo) {
   ]);
   assert.equal(login.status(), 200, '브라우저 로그인');
   assert.equal(freshCsrf.status(), 200, '화면 복귀 전 새 CSRF 요청');
-  await expect(page).toHaveURL(baseURL + returnTo);
+  await expect(page).toHaveURL(new URL(returnTo, page.url()).href);
+}
+
+export async function signupFromAuction(page, { auctionId, itemName }, loginId, displayName) {
+  const password = 'Aa1!' + randomUUID();
+  const marketFilters = new URLSearchParams({ phase: 'BIDDING', q: itemName });
+  const returnFilters = new URLSearchParams({ q: itemName, phase: 'BIDDING' });
+  const detailPath = `/market/${auctionId}`;
+  const returnTo = `${detailPath}?${returnFilters}`;
+  await page.goto(`/market?${marketFilters}`);
+  await page.getByRole('link', { name: itemName, exact: true }).click();
+  await expect(page).toHaveURL(`${detailPath}?${marketFilters}`);
+  await page.getByRole('link', { name: '로그인', exact: true }).click();
+  await page.getByRole('link', { name: '회원가입', exact: true }).click();
+  await expect(page).toHaveURL(`/signup?${new URLSearchParams({ returnTo })}`);
+
+  await page.getByLabel('로그인 ID', { exact: true }).fill(loginId);
+  await page.getByLabel('표시 이름', { exact: true }).fill(displayName);
+  await page.getByLabel('비밀번호', { exact: true }).fill(password);
+  await page.getByLabel('비밀번호 확인', { exact: true }).fill(password);
+  const [response] = await Promise.all([
+    page.waitForResponse(response => matchesResponse(response, 'POST', '/members')),
+    page.getByRole('button', { name: '가입', exact: true }).click(),
+  ]);
+
+  assert.equal(response.status(), 201, '브라우저 회원가입');
+  await expect(page.getByRole('status')).toHaveText('회원가입이 완료되었습니다. 로그인해 주세요.');
+  await expect(page.getByLabel('로그인 ID', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('비밀번호', { exact: true })).toHaveValue('');
+  const anonymous = await requestJson(page.request, 'GET', '/me/wallet', 401);
+  assert.equal(anonymous.code, 'AUTH_REQUIRED', '가입은 로그인 세션을 발급하지 않는다');
+
+  await completeLogin(page, { loginId, password }, returnTo);
+  await expect(page.getByRole('link', { name: '목록으로', exact: true })).toHaveAttribute('href', `/market?${marketFilters}`);
+  await expect(page.getByText('로그인 상태', { exact: true })).toBeVisible();
+  const { memberId } = await requestJson(page.request, 'GET', '/me/wallet', 200);
+  return { memberId };
 }
 
 export async function assertWallet(page, memberId, availableGold, reservedGold) {
@@ -163,13 +203,17 @@ export async function submitBidFromDialog(page, auctionId, dialog, amount) {
 }
 
 export async function verifyBid(bidder, { auctionId, itemName }, amount, beforeBid) {
-  const { page, memberId } = bidder;
+  const { page } = bidder;
   const detailPath = '/market/' + auctionId + '?phase=BIDDING';
   await page.goto('/market?phase=BIDDING');
   await page.getByRole('link', { name: itemName, exact: true }).click();
   await expect(page).toHaveURL(detailPath);
   await expect(page.getByText('입찰 진행 중', { exact: true })).toBeVisible();
   await loginFrom(page, bidder, detailPath);
+  return verifyBidFromDetail(bidder, { auctionId }, amount, beforeBid);
+}
+
+export async function verifyBidFromDetail({ page, memberId }, { auctionId }, amount, beforeBid) {
   await assertWallet(page, memberId, initialGold, 0);
   await beforeBid?.();
 

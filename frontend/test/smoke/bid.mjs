@@ -5,7 +5,7 @@ import { startEnvironment } from './environment.mjs';
 import {
   assertWallet, durationHours, firstBidGold, initialGold, inventoryPath, loginFrom, loginSeller, matchesResponse,
   openAuctionForSmoke, ownedItems, prepareRegistration, readInventory, readJson, registerAuction, requestJson,
-  signUp, submitBidFromDialog, timeout, verifyBid, verifyBidHistory, waitForSettlement,
+  signUp, signupFromAuction, submitBidFromDialog, timeout, verifyBid, verifyBidFromDetail, verifyBidHistory, waitForSettlement,
 } from './auction.mjs';
 
 const winningBidGold = 700;
@@ -833,21 +833,26 @@ try {
   firstBidderPage.setDefaultTimeout(timeout);
   secondBidderPage.setDefaultTimeout(timeout);
 
-  beginStage('별도 브라우저 세션에 판매자·입찰자 두 명 가입');
+  beginStage('별도 브라우저 세션에 판매자와 두 번째 입찰자 가입');
   const seller = await signUp(sellerPage, 'smoke_seller', '스모크 판매자');
-  const firstBidder = { page: firstBidderPage, ...await signUp(firstBidderPage, 'smoke_bidder', '스모크 첫 입찰자') };
   const secondBidder = { page: secondBidderPage, ...await signUp(secondBidderPage, 'smoke_high_bidder', '스모크 두 번째 입찰자') };
-  assert.equal(new Set([seller.memberId, firstBidder.memberId, secondBidder.memberId]).size, 3, '세 회원의 ID');
 
   beginStage('판매자 브라우저에서 판매 등록');
   await loginSeller(sellerPage, seller);
   const auction = await registerAuction(sellerPage, seller.memberId);
   await environment.openAuction(auction);
 
+  beginStage('첫 입찰자 브라우저 가입·직접 로그인·검색 조건 복귀 검증');
+  const firstBidder = {
+    page: firstBidderPage,
+    ...await signupFromAuction(firstBidderPage, auction, 'smoke_bidder', '스모크 첫 입찰자'),
+  };
+  assert.equal(new Set([seller.memberId, firstBidder.memberId, secondBidder.memberId]).size, 3, '세 회원의 ID');
+
   beginStage('첫 입찰과 Gold 예약 검증', `경매 ${auction.auctionId} 첫 입찰 ${firstBidGold} Gold와 예약 검증`);
   const walletPage = await firstBidderContext.newPage();
   walletPage.setDefaultTimeout(timeout);
-  const firstBid = await verifyBid(firstBidder, auction, firstBidGold, async () => {
+  const firstBid = await verifyBidFromDetail(firstBidder, auction, firstBidGold, async () => {
     await walletPage.goto('/market');
     await walletPage.getByRole('navigation', { name: '내 경매 메뉴' }).getByRole('link', { name: '내 Gold 지갑' }).click();
     await assertWalletView(walletPage, firstBidder.memberId, initialGold, 0);

@@ -51,13 +51,16 @@ export function readMySalesPhase(search: string): Phase | undefined {
   return phase !== null && Object.hasOwn(phases, phase) ? phase as Phase : undefined;
 }
 
-function authHref(path: string, destination: string) {
+function authHref(path: string, destination: string, reason?: 'session-expired') {
+  const params = new URLSearchParams();
   const returnTo = returnPath(destination);
-  return returnTo === null ? path : `${path}?${new URLSearchParams({ returnTo })}`;
+  if (returnTo !== null) params.set('returnTo', returnTo);
+  if (reason) params.set('reason', reason);
+  return params.size > 0 ? `${path}?${params}` : path;
 }
 
-export function loginHref(pathname: string, search = '') {
-  return authHref('/login', pathname + search);
+export function loginHref(pathname: string, search = '', reason?: 'session-expired') {
+  return authHref('/login', pathname + search, reason);
 }
 
 export function signupHref(destination: string) {

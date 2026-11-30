@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { loginDestination, loginHref } from '../market/marketRoutes';
+import { AuthPageFrame, authDestinationLabel } from './AuthPageFrame';
 import { AuthRequestError, fetchCsrf, postSignup, type Csrf, type SignupFields } from './authApi';
 import { SignupSessionLogout } from './SignupSessionLogout';
 import { signupFieldMessage, signupHints, validateSignup, type SignupErrors } from './signupValidation';
-import '../market/market.css';
 
 const inputs = [
   { name: 'loginId', label: '로그인 ID', autoComplete: 'username' },
@@ -19,9 +19,12 @@ function signupLoginHref(login: string, outcome: 'complete' | 'check') {
 }
 
 export function SignupPage() {
-  const [login] = useState(() => loginHref(loginDestination(window.location.search)));
+  const [destination] = useState(() => loginDestination(window.location.search));
+  const login = loginHref(destination);
   const csrf = useRef<Csrf | null>(null);
   const pending = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<SignupErrors>({});
   const [notice, setNotice] = useState('');
@@ -34,6 +37,11 @@ export function SignupPage() {
     const timer = window.setTimeout(() => setRetryAt(null), Math.max(0, retryAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [retryAt]);
+
+  useEffect(() => {
+    const invalidField = formRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    (invalidField ?? noticeRef.current)?.focus();
+  }, [errors, notice, outcomeUnknown]);
 
   function showFailure(message: string, error?: AuthRequestError) {
     setNotice(message);
@@ -129,46 +137,44 @@ export function SignupPage() {
     }
   }
 
+  const loginLink = outcomeUnknown ? signupLoginHref(login, 'check') : login;
+
   return (
-    <main className="market">
-      <header className="market-heading">
-        <div className="market-heading-content">
-          <span className="market-brand">RPG 경매장</span>
-          <h1>회원가입</h1>
-        </div>
-      </header>
-      <div className="market-content market-login-content">
-        <a className="market-back" href={outcomeUnknown ? signupLoginHref(login, 'check') : login}>로그인으로</a>
-        <div className="market-login-panel">
-          {outcomeUnknown && (
-            <p role="alert">가입 여부를 확인할 수 없습니다. 입력했던 자격 증명으로 먼저 로그인해 주세요.</p>
-          )}
-          {!outcomeUnknown && !needsLogout && (
-            <form className="market-login-form" onSubmit={submit} noValidate>
-              {inputs.map(({ name, label, autoComplete }) => (
-                <div key={name}>
-                  <label htmlFor={`signup-${name}`}>{label}</label>
-                  <input id={`signup-${name}`} name={name} autoComplete={autoComplete}
-                    type={autoComplete === 'new-password' ? 'password' : 'text'} readOnly={busy} required
-                    aria-invalid={Boolean(errors[name])} aria-describedby={errors[name] ? `error-${name}` : undefined}
-                    placeholder={name === 'confirmation' ? undefined : signupHints[name]} />
-                  {errors[name] && <p id={`error-${name}`} role="alert">{errors[name]}</p>}
-                </div>
-              ))}
-              <button className="market-primary" type="submit" disabled={busy || retryAt !== null}>가입</button>
-            </form>
-          )}
-          {needsLogout && <SignupSessionLogout onDone={cleanupFailed => {
-            csrf.current = null;
-            setNeedsLogout(false);
-            showFailure(cleanupFailed ? '로그아웃했습니다. 저장된 경매 요청을 지우지 못했습니다.'
-              : '로그아웃했습니다. 가입 정보를 입력해 주세요.');
-          }} />}
-          {busy && <p role="status">가입을 처리하는 중입니다.</p>}
-          {notice && <p role="alert">{notice}</p>}
-          {retryAt !== null && <p>잠시 후 다시 시도할 수 있습니다.</p>}
-        </div>
-      </div>
-    </main>
+    <AuthPageFrame title="회원가입" backHref={loginLink} backLabel="로그인으로"
+      destinationHint={`가입한 뒤 직접 로그인하면 ${authDestinationLabel(destination)} 돌아갑니다.`}>
+      {(outcomeUnknown || notice) && (
+        <p className="auth-feedback" ref={noticeRef} tabIndex={-1} role="alert">
+          {outcomeUnknown ? '가입 여부를 확인할 수 없습니다. 입력했던 자격 증명으로 먼저 로그인해 주세요.' : notice}
+        </p>
+      )}
+      {!outcomeUnknown && !needsLogout && (
+        <form className="market-login-form" ref={formRef} onSubmit={submit} noValidate>
+          {inputs.map(({ name, label, autoComplete }) => {
+            const id = `signup-${name}`;
+            const hint = name === 'confirmation' ? undefined : signupHints[name];
+            const error = errors[name];
+            return (
+              <div key={name}>
+                <label htmlFor={id}>{label}</label>
+                <input id={id} name={name} autoComplete={autoComplete}
+                  type={autoComplete === 'new-password' ? 'password' : 'text'} readOnly={busy} required
+                  aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined} />
+                {error ? <p id={`${id}-error`} className="auth-field-error" role="alert">{error}</p>
+                  : hint && <p className="auth-field-hint" id={`${id}-hint`}>{hint}</p>}
+              </div>
+            );
+          })}
+          <button className="market-primary" type="submit" disabled={busy || retryAt !== null}>가입</button>
+        </form>
+      )}
+      {needsLogout && <SignupSessionLogout onDone={cleanupFailed => {
+        csrf.current = null;
+        setNeedsLogout(false);
+        showFailure(cleanupFailed ? '로그아웃했습니다. 저장된 경매 요청을 지우지 못했습니다.'
+          : '로그아웃했습니다. 가입 정보를 입력해 주세요.');
+      }} />}
+      {busy && <p role="status">가입을 처리하는 중입니다.</p>}
+      {retryAt !== null && <p>잠시 후 다시 시도할 수 있습니다.</p>}
+    </AuthPageFrame>
   );
 }

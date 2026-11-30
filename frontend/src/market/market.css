@@ -215,10 +215,6 @@ body:has(.market) {
   font-weight: 650;
 }
 
-.market-login-content {
-  width: min(100%, 33rem);
-}
-
 .market-login-panel {
   margin-block-start: 1rem;
   padding: 1.25rem;

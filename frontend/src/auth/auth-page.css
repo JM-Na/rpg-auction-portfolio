@@ -1,0 +1,91 @@
+.auction-arsenal.market-auth .market-heading-content,
+.auction-arsenal .market-auth-content {
+  width: min(100%, 35rem);
+}
+
+.market-auth .market-auth-content {
+  padding-block-end: 3rem;
+}
+
+.market-auth .market-login-panel {
+  padding: clamp(1rem, 4vw, 1.75rem);
+  border-radius: 0;
+  background: var(--plate) var(--surface);
+  box-shadow: var(--iron-trim), 0 14px 36px #080a0a75;
+}
+
+.market-auth .auth-destination {
+  margin: 0 0 1.25rem;
+  padding-block-end: 0.85rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--accent);
+}
+
+.market-auth .market-login-form {
+  gap: 1.2rem;
+}
+
+.market-auth .market-login-form :is(input, button) {
+  min-height: 3rem;
+}
+
+.market-auth .auth-field-hint,
+.market-auth .auth-field-error {
+  margin-block-start: 0.4rem;
+  font-size: 0.875rem;
+}
+
+.market-auth .auth-field-hint {
+  color: var(--muted);
+}
+
+.market-auth .auth-field-error {
+  color: #ffd4c4;
+}
+
+.market-auth .auth-feedback {
+  margin: 0 0 1rem;
+  padding: 0.65rem 0.8rem;
+  border-inline-start: 3px solid var(--accent);
+  background: #252523;
+}
+
+.market-auth .auth-feedback[role="alert"] {
+  border-color: #ed977e;
+  background: #33231f;
+  color: #ffe1d5;
+}
+
+.market-auth .auth-feedback[role="status"] {
+  color: #f4e5c7;
+}
+
+.market-auth .auth-alternate {
+  display: flex;
+  justify-content: center;
+  margin-block: 1rem 0;
+}
+
+.market-auth .auth-alternate a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: 0.6rem;
+  font-weight: 650;
+}
+
+.market-auth .market-primary:disabled {
+  border-color: var(--line);
+  background: #303334;
+  color: #c4c2b6;
+}
+
+@media (max-width: 43rem) {
+  .market-auth .market-auth-content {
+    padding-block: 1rem 2rem;
+  }
+
+  .market-auth .market-login-form input {
+    font-size: max(1rem, 16px);
+  }
+}

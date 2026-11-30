@@ -51,17 +51,23 @@ async function fillSignup(page, values = credentials, confirmation = values.pass
   await page.getByLabel('표시 이름', { exact: true }).fill(values.displayName);
 }
 
-test('서버 입력 경계와 비밀번호 확인을 검사한 뒤 세 필드의 원문만 보낸다', async ({ page }) => {
+test('모바일에서 가입 조건과 오류를 읽고 키보드로 제출하면 세 필드의 원문만 보낸다', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
   const state = await setup(page);
   await page.goto(signupPath);
   await page.reload();
+  const loginId = page.getByLabel('로그인 ID', { exact: true });
+  await expect(loginId).toHaveAccessibleDescription('영문·숫자·밑줄 4~32자');
   await fillSignup(page, { loginId: 'A!', password: '😀'.repeat(14), displayName: '\u3000' }, 'different');
-  await signupButton(page).click();
-  await expect(page.getByLabel('로그인 ID')).toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('비밀번호 확인', { exact: true }).press('Enter');
+  await expect(loginId).toBeFocused();
+  await expect(loginId).toHaveAccessibleDescription('영문·숫자·밑줄만 입력할 수 있습니다.');
+  await expect(loginId).toHaveAttribute('aria-invalid', 'true');
   await expect(page.getByLabel('비밀번호', { exact: true })).toHaveAttribute('aria-invalid', 'true');
   await expect(page.getByLabel('비밀번호 확인')).toHaveAttribute('aria-invalid', 'true');
   await expect(page.getByLabel('표시 이름')).toHaveAttribute('aria-invalid', 'true');
   expect(state.tokens).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 
   const valid = { loginId: ' A_12 ', password: ' ' + '😀'.repeat(14), displayName: '\u00a0' };
   await fillSignup(page, valid);

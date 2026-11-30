@@ -122,6 +122,54 @@ test('새로고침 시 만료된 세션의 로그인 링크와 공개 상세를 
   expect(calls).toBe(2);
 });
 
+test('만료된 상세를 반복 확인해도 재로그인 이유와 복귀 조건을 유지한다', async ({ page }) => {
+  await mockReadApi(page);
+  await mockLogin(page);
+  let expired = false;
+  let recheck;
+  await page.route('**/me/wallet', async route => {
+    if (expired && await route.request().headerValue('cookie') !== 'SESSION=member') {
+      await recheck.promise;
+      return problem(route, 401, 'AUTH_REQUIRED');
+    }
+    return route.fulfill({ json: wallet });
+  });
+  await page.route('**/auth/logout', route => route.fulfill({ status: 204 }));
+
+  const filters = new URLSearchParams({ q: '연습검', phase: 'SOLD' });
+  const target = `${detailPath}?${filters}`;
+  await page.goto(target);
+  await expect(page.getByText('로그인 상태', { exact: true })).toBeVisible();
+  expired = true;
+  for (let visit = 0; visit < 2; visit++) {
+    recheck = Promise.withResolvers();
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('blur'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    try {
+      await expect(page.getByText('로그인 상태를 확인하는 중입니다.')).toBeVisible();
+    } finally {
+      recheck.resolve();
+    }
+    await expect(page.getByRole('alert')).toHaveText('세션이 만료됐습니다. 로그인해 주세요.');
+  }
+  const login = page.getByRole('link', { name: '로그인', exact: true });
+  await login.click();
+  await expect(page.getByText('세션이 만료됐습니다. 다시 로그인해 주세요.')).toBeVisible();
+  await expect(page.getByText('로그인하면 경매 상세로 돌아갑니다.')).toBeVisible();
+  await expect(page.getByRole('link', { name: '경매 상세로' })).toHaveAttribute('href', target);
+  await fillCredentials(page);
+  await page.getByLabel('비밀번호').press('Enter');
+  await expect(page).toHaveURL(target);
+  await expect(page.getByText('로그인 상태', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: '로그아웃', exact: true }).click();
+  await expect(login).toHaveAttribute('href', loginPath(target));
+  await login.click();
+  await expect(page.getByText('세션이 만료됐습니다. 다시 로그인해 주세요.')).toHaveCount(0);
+});
+
 test('지갑 조회 장애에서도 공개 상세를 유지하고 세션 확인을 다시 할 수 있다', async ({ page }) => {
   await mockReadApi(page);
   let failing = true;
@@ -166,18 +214,24 @@ test('이미 인증된 세션의 409에서도 같은 상세로 돌아간다', as
   await expect(page.getByText('로그인 상태', { exact: true })).toBeVisible();
 });
 
-test('로그인 입력 오류와 자격 증명 오류를 구분한다', async ({ page }) => {
+test('모바일 로그인에서 키보드 제출 후 입력 오류와 자격 증명 오류의 초점을 구분한다', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
   let invalidRequest = true;
   await mockLogin(page, route => invalidRequest ? problem(route, 400, 'AUTH_INVALID_REQUEST', {}, ['loginId'])
     : problem(route, 401, 'AUTH_INVALID_CREDENTIALS'));
   await page.goto('/login');
   await fillCredentials(page);
-  await loginButton(page).click();
-  await expect(page.getByRole('alert')).toHaveText('로그인 입력을 확인해 주세요.');
-  await expect(page.getByLabel('로그인 ID')).toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('비밀번호').press('Enter');
+  const id = page.getByLabel('로그인 ID');
+  await expect(id).toHaveAttribute('aria-invalid', 'true');
+  await expect(id).toHaveAccessibleDescription('로그인 입력을 확인해 주세요.');
+  await expect(id).toBeFocused();
   invalidRequest = false;
-  await loginButton(page).click();
-  await expect(page.getByRole('alert')).toHaveText('로그인 ID 또는 비밀번호를 확인해 주세요.');
+  await id.press('Enter');
+  const alert = page.getByRole('alert');
+  await expect(alert).toHaveText('로그인 ID 또는 비밀번호를 확인해 주세요.');
+  await expect(alert).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
 
 test('로그인 요청 중 중복 제출을 막고 Retry-After 동안 대기한다', async ({ page }) => {

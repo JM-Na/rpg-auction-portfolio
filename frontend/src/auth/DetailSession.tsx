@@ -10,6 +10,7 @@ export function useDetailSession(auctionId: string | null) {
   const [scope, setScope] = useState(() => ({ id: 0, controller: new AbortController() }));
   const currentScope = useRef(scope);
   const member = useRef<string | null>(null);
+  const sessionExpired = useRef(false);
   const verification = useRef<AbortController | null>(null);
 
   const clearMember = useCallback(() => {
@@ -23,6 +24,7 @@ export function useDetailSession(auctionId: string | null) {
   const expire = useCallback((showNotice = false) => {
     verification.current?.abort();
     clearMember();
+    sessionExpired.current = showNotice;
     setStatus(showNotice ? 'expired' : 'anonymous');
   }, [clearMember]);
 
@@ -38,13 +40,15 @@ export function useDetailSession(auctionId: string | null) {
         const result = await checkSession(controller.signal);
         if (controller.signal.aborted) return;
         if (result.status === 'anonymous') {
-          const wasAuthenticated = member.current !== null;
+          // 재확인 중 기존 회원이 초기화돼도 이미 확인한 세션 만료를 기억한다.
+          sessionExpired.current ||= member.current !== null;
           clearMember();
-          setStatus(wasAuthenticated ? 'expired' : 'anonymous');
+          setStatus(sessionExpired.current ? 'expired' : 'anonymous');
           return;
         }
         if (member.current !== null && member.current !== result.memberId) clearMember();
         member.current = result.memberId;
+        sessionExpired.current = false;
         setStatus('authenticated');
       } catch {
         if (!controller.signal.aborted) setStatus('failed');
