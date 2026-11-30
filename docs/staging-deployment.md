@@ -285,7 +285,9 @@ recovery() {
 ### 원본과 복구 환경
 
 1. **준비 작업.** 첫 `ubuntu-24.04` 러너에서 현재 커밋의 Spring JAR를 빌드한다. 실행마다 고유한 테스트용 스테이징 Compose에 Flyway를 적용하고, 정산 스케줄을 끈 상태에서 판매자·입찰자의 지갑, 최고 입찰과 예약 Gold가 있는 `OPEN` 경매, 낙찰이 끝난 `CLOSED` 경매를 SQL 시드로 만든다. `backup`으로 정상 묶음을 만들고, 시드에 명시한 ID·금액·소유권과 Flyway 이력을 기대값으로 기록한다. 실패 입력은 정상 묶음의 별도 복사본과 테스트 DB에서 만든다. 준비를 끝내면 원본 프로젝트의 컨테이너와 네트워크를 종료한다.
-2. **복구 작업.** 두 번째 `ubuntu-24.04` 러너에서 같은 커밋을 체크아웃하고 합성 백업, 기대값·체크섬을 담은 실행 정보, 같은 실행에서 빌드한 JAR와 검증용 `web/index.html`을 받는다. 두 작업은 [별도로 프로비저닝되는 GitHub 호스팅 러너](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#choosing-github-hosted-runners)를 사용한다. 복구 엔진의 ID가 준비 엔진과 다르고 원본 프로젝트의 DB 컨테이너·네트워크·볼륨이 없는지 확인한다. 스테이징에 고정된 PostgreSQL 이미지 digest, 로컬 Linux Docker 소켓, 사례별 새 `rpg-auction-recovery-...` 프로젝트와 DB 볼륨을 사용한다. 각 작업은 테스트용 `db.env`와 임시 TLS 파일을 생성한다.
+2. **복구 작업.** 두 번째 `ubuntu-24.04` 러너에서 같은 커밋을 체크아웃하고 합성 백업, 기대값·체크섬을 담은 실행 정보, 같은 실행에서 빌드한 JAR와 검증용 `web/index.html`을 받는다. 두 작업은 [별도로 프로비저닝되는 GitHub 호스팅 러너](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#choosing-github-hosted-runners)를 사용한다. 스테이징에 고정된 PostgreSQL 이미지 digest, 로컬 Linux Docker 소켓, 사례별 새 `rpg-auction-recovery-...` 프로젝트와 DB 볼륨을 사용한다. 각 작업은 테스트용 `db.env`와 임시 TLS 파일을 생성한다.
+
+Docker 엔진 ID와 Linux의 `/proc/sys/kernel/random/boot_id`를 함께 비교한다. 두 값이 모두 같으면 복원을 시작하기 전에 중단한다. 러너 이미지로 인해 Docker ID가 같더라도 Linux 부팅 ID가 다른 환경에서는 원본 프로젝트의 DB 컨테이너·네트워크·볼륨 부재를 확인한 뒤 진행한다. 이 리소스 검사는 호스트가 재부팅된 경우에도 원본 볼륨이 있는 엔진을 차단한다. 준비 작업에서는 원본 서비스 종료 후 같은 엔진에 `verify`를 실행하고 예상한 격리 오류로 중단되는지 확인한다. [이슈 #147](https://github.com/JM-Na/rpg-auction/issues/147)
 
 서버와 테스트용 PostgreSQL을 시작하기 전에 Docker 컨텍스트, 프로젝트·볼륨·네트워크 충돌, 복구용 루프백 포트를 검사한다. 테스트 DB는 Compose 내부 네트워크에 두고 호스트에 게시하지 않는다. 정상 백업의 세 파일은 복구 검증 전후 SHA-256이 같아야 한다.
 

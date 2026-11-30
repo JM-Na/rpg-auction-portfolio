@@ -7,11 +7,17 @@ backup_script="$repo_dir/scripts/staging-db-backup.sh"
 fixture_dir="$repo_dir/scripts/test-fixtures/staging-db-recovery"
 database=rpg_auction_staging
 report_name=gold-and-items.json
+boot_id_pattern='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 active_projects=()
 settings_dir=''
+log_dir=''
 
 fail() {
-  printf '실패: %s\n' "$*" >&2
+  local message="실패: $*"
+  printf '%s\n' "$message" >&2
+  if [[ -n $log_dir ]]; then
+    printf '%s\n' "$message" >> "$log_dir/result.log"
+  fi
   exit 1
 }
 
@@ -73,6 +79,8 @@ require_local_engine() {
   docker_engine compose version >/dev/null
   engine_id=$(docker_engine info --format '{{.ID}}')
   [[ -n $engine_id ]] || fail 'Docker 엔진 ID를 확인할 수 없습니다.'
+  boot_id=$(< /proc/sys/kernel/random/boot_id) || fail 'Linux 부팅 ID를 읽을 수 없습니다.'
+  [[ $boot_id =~ $boot_id_pattern ]] || fail 'Linux 부팅 ID의 형식이 올바르지 않습니다.'
 }
 
 configure_compose() {
@@ -220,8 +228,9 @@ prepare() {
   jq -c '.wallets[0].available_gold += 1' "$input_dir/backup-good/$report_name" \
     > "$input_dir/backup-report/$report_name"
   write_checksums "$input_dir/backup-report"
-  jq -n --arg revision "$revision" --arg source "$source" --arg engine "$engine_id" --arg image "$db_image" \
-    '{revision: $revision, sourceProject: $source, sourceEngine: $engine, postgresImage: $image}' \
+  jq -n --arg revision "$revision" --arg source "$source" --arg engine "$engine_id" \
+    --arg boot "$boot_id" --arg image "$db_image" \
+    '{revision: $revision, sourceProject: $source, sourceEngine: $engine, sourceBootId: $boot, postgresImage: $image}' \
     > "$input_dir/run-info.json"
   (cd -- "$input_dir" && sha256sum -- app.jar web/index.html expected-state.json run-info.json \
     backup-*/{archive.dump,gold-and-items.json,SHA256SUMS} > INPUT-SHA256SUMS)
@@ -317,13 +326,22 @@ check_restore() {
 }
 
 verify() {
-  local source source_engine name
+  local source source_engine source_boot_id name
   (cd -- "$input_dir" && sha256sum --check --strict --quiet INPUT-SHA256SUMS)
   jq -e --arg revision "$revision" '.revision == $revision' "$input_dir/run-info.json" >/dev/null ||
     fail '준비와 복구 작업의 Git 커밋이 다릅니다.'
   source=$(jq -er '.sourceProject | select(test("^rpg-auction-recovery-seed-[a-z0-9]+$"))' "$input_dir/run-info.json")
-  source_engine=$(jq -er '.sourceEngine | select(length > 0)' "$input_dir/run-info.json")
-  [[ $engine_id != "$source_engine" ]] || fail '백업을 준비한 엔진과 독립된 Docker 엔진을 사용하세요.'
+  source_engine=$(jq -er '.sourceEngine | strings | select(length > 0)' "$input_dir/run-info.json") ||
+    fail '입력 묶음에 원본 Docker 엔진 ID가 없습니다.'
+  source_boot_id=$(jq -er --arg pattern "$boot_id_pattern" \
+    '.sourceBootId | strings | select(test($pattern))' "$input_dir/run-info.json") ||
+    fail '원본 Linux 부팅 ID가 없습니다. 현재 스크립트로 입력 묶음을 다시 준비하세요.'
+  # 러너 이미지에서 Docker 엔진 ID를 공유할 수 있어 실행 중인 Linux의 부팅 ID도 비교한다.
+  if [[ $engine_id == "$source_engine" ]]; then
+    [[ $boot_id != "$source_boot_id" ]] || fail '백업을 준비한 엔진과 독립된 Docker 엔진을 사용하세요.'
+    log 'Docker 엔진 ID는 같고 Linux 부팅 ID는 다릅니다.'
+  fi
+  # 호스트가 재부팅돼 부팅 ID가 바뀌어도 원본 리소스가 있는 엔진에서는 복구하지 않는다.
   assert_unused_project "$source"
   db_image=$(compose_db_image "rpg-auction-recovery-$run_suffix-good")
   jq -e --arg image "$db_image" '.postgresImage == $image' "$input_dir/run-info.json" >/dev/null ||
