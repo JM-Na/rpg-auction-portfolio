@@ -164,7 +164,9 @@ test('더 보기에서 만료된 세션을 비우고 다른 회원으로 로그�
   await page.getByLabel('비밀번호').fill('test-only-password');
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expect(page).toHaveURL(path);
-  await expect(page.getByRole('listitem')).toHaveText(/경매 #81.*300 Gold/);
+  const record = page.getByRole('listitem');
+  await expect(record.getByRole('heading')).toHaveText('경매 #81');
+  await expect(record.getByText('300 Gold', { exact: true })).toBeVisible();
   expect(requests).toEqual([['first', ''], ['second', '']]);
 });
 
@@ -218,6 +220,8 @@ test('더 보기 전 회원이 바뀌면 기존 커서를 보내지 않고 새 �
   } finally {
     newerPage.resolve();
   }
-  await expect(page.getByRole('listitem')).toHaveText(/경매 #81.*300 Gold/);
+  const record = page.getByRole('listitem');
+  await expect(record.getByRole('heading')).toHaveText('경매 #81');
+  await expect(record.getByText('300 Gold', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
 });

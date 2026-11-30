@@ -360,7 +360,9 @@ test('입찰 성공 안내의 링크로 내역을 열고 접수한 입찰을 확
   await expect(page.getByText('입찰 접수 완료 · 350 Gold')).toBeVisible();
   await page.getByRole('link', { name: '내 입찰 내역' }).click();
   await expect(page).toHaveURL('/account/bids');
-  await expect(page.getByRole('listitem')).toHaveText(/경매 #42.*350 Gold/);
+  const record = page.getByRole('listitem');
+  await expect(record.getByRole('heading')).toHaveText('경매 #42');
+  await expect(record.getByText('350 Gold', { exact: true })).toBeVisible();
   expect(state.posts).toHaveLength(1);
 });
 

@@ -6,7 +6,6 @@ import {
   type Auction, type Filters, type Phase,
 } from './auctionQuery';
 import { inventoryPath, mySalesPath, walletPath } from './marketRoutes';
-import './market.css';
 
 type MarketView = { status: 'loading' | 'error' } | {
   status: 'ready';

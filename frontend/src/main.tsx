@@ -9,6 +9,11 @@ import { SignupPage } from './auth/SignupPage';
 import { AuctionDetailPage } from './market/AuctionDetailPage';
 import { AuctionMarket } from './market/AuctionMarket';
 import { detailRouteId, inventoryPath, myBidsPath, mySalesPath, signupPath, walletPath } from './market/marketRoutes';
+// 기본 스타일, 성채 병기고 테마, 화면별 스타일 순으로 한 번씩 적용한다.
+import './market/market.css';
+import './market/auction-arsenal.css';
+import './account/account-arsenal.css';
+import './auth/auth-page.css';
 
 const root = document.getElementById('root');
 

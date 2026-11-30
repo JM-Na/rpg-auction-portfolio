@@ -51,6 +51,8 @@ test('판매 목록을 열어 단계별 가격을 표시하고, 같은 조건의
   await page.getByLabel('경매 단계').selectOption('SOLD');
   await page.getByRole('button', { name: '적용' }).click();
   await expect(page).toHaveURL(/\/account\/auctions\?phase=SOLD$/);
+  await expect(page.getByRole('navigation', { name: '내 경매 메뉴' }).getByRole('link', { name: '내 판매 경매' }))
+    .toHaveAttribute('href', salesPath + '?phase=SOLD');
   await expect(results.getByRole('heading')).toHaveText(['낙찰된 검']);
   await page.getByRole('button', { name: '더 보기' }).click();
   await expect(results.getByRole('heading')).toHaveText(['낙찰된 검', '두 번째 낙찰품']);
@@ -75,6 +77,7 @@ test('로그인 후 같은 단계의 판매 목록으로 돌아온다', async ({
   await page.getByRole('button', { name: '로그인', exact: true }).click();
   await expect(page).toHaveURL(/\/account\/auctions\?phase=CANCELLED$/);
   await expect(page.getByRole('status')).toHaveText('이 단계의 판매 경매가 없습니다.');
+  await expect(page.getByRole('link', { name: '전체 판매 경매 보기' })).toHaveAttribute('href', salesPath);
 });
 
 test('다음 페이지의 일시 오류에서 목록을 유지하고 잘못된 커서는 첫 페이지부터 조회한다', async ({ page }) => {

@@ -134,7 +134,9 @@ test('다른 탭에서 로그아웃하고 로그인하면 이전 회원의 목�
     await account.getByLabel('로그인 ID').fill('second-member');
     await account.getByLabel('비밀번호').fill('SecondPass!234');
     await account.getByRole('button', { name: '로그인', exact: true }).click();
-    await expect(bids.getByRole('listitem')).toHaveText(/경매 #8.*100 Gold/);
+    const newRecord = bids.getByRole('listitem');
+    await expect(newRecord.getByRole('heading')).toHaveText('경매 #8');
+    await expect(newRecord.getByText('100 Gold', { exact: true })).toBeVisible();
     for (const tab of [inventory, slowInventory]) {
       await expect(tab.getByRole('listitem').getByRole('heading')).toHaveText([newItem.itemName]);
     }

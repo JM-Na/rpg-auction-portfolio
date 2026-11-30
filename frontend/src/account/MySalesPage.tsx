@@ -4,13 +4,12 @@ import { subscribeToSessionChanges } from '../auth/sessionChanges';
 import { AuctionHeading, AuctionItemArt } from '../market/AuctionArsenal';
 import { goldFormat, timeFormat } from '../market/auctionPresentation';
 import { phases, type AuctionDetail } from '../market/auctionQuery';
-import { inventoryPath, loginHref, mySalesPath, readMySalesPhase, walletPath } from '../market/marketRoutes';
+import { inventoryPath, loginHref, mySalesPath, readMySalesPhase } from '../market/marketRoutes';
+import { AccountHistoryNav } from './AccountHistoryNav';
 import { fetchMySales } from './mySalesQuery';
 import { clearPendingCancellation, readPendingCancellations, type PendingCancellation } from './pendingCancellation';
 import { SaleCancellationDialog, type CancellationNotice, type CancellationTarget } from './SaleCancellationDialog';
 import { useAccountPage } from './useAccountPage';
-import '../market/market.css';
-import './account-arsenal.css';
 
 function saleTiming(auction: AuctionDetail) {
   if (auction.finalizedAt !== null) {
@@ -41,14 +40,14 @@ function SaleResults({ items, unconfirmed, onCancel }: {
                 <span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span>
               </div>
             </div>
-            <div className="market-time sales-timing">
-              <time dateTime={auction.listedAt}>등록 {timeFormat.format(new Date(auction.listedAt))}</time>
-              <time dateTime={date}>{label} {timeFormat.format(new Date(date))}</time>
-            </div>
             <div className="market-price">
               <span>{priceLabel}</span>
               <strong>{goldFormat.format(auction.highestBidGold ?? auction.startingBidGold)} <small>Gold</small></strong>
               {canCancel && <button type="button" onClick={() => onCancel(auction)}>판매 취소</button>}
+            </div>
+            <div className="market-time sales-timing">
+              <time dateTime={date}>{label} {timeFormat.format(new Date(date))}</time>
+              <time dateTime={auction.listedAt}>등록 {timeFormat.format(new Date(auction.listedAt))}</time>
             </div>
           </li>
         );
@@ -68,7 +67,8 @@ export function MySalesPage() {
   const readPage = useCallback((cursor: string | null, signal: AbortSignal, memberId?: string) =>
     fetchMySales(phase, cursor, signal, memberId), [phase]);
   const { view, load, reload, expireSession, retryBlocked } = useAccountPage(readPage);
-  const login = loginHref(mySalesPath, phase === undefined ? '' : `?${new URLSearchParams({ phase })}`);
+  const search = phase === undefined ? '' : `?${new URLSearchParams({ phase })}`;
+  const login = loginHref(mySalesPath, search);
   // 판매 목록 조회를 마친 회원의 복구 기록만 읽는다.
   const unconfirmed = view.status === 'ready' ? readPendingCancellations(view.memberId).map(record => ({
     ...record,
@@ -128,11 +128,7 @@ export function MySalesPage() {
     <main className="market auction-arsenal account-arsenal">
       <AuctionHeading title="내 판매 경매" />
       <div className="market-content">
-        <nav className="market-links" aria-label="경매 메뉴">
-          <a className="market-back" href="/market">경매 목록으로</a>
-          <a className="market-back" href={inventoryPath}>내 인벤토리</a>
-          <a className="market-back" href={walletPath}>내 Gold 지갑</a>
-        </nav>
+        <AccountHistoryNav current={mySalesPath} search={search} />
         <form className="market-filters account-sale-filter" action={mySalesPath} method="get">
           <div className="market-select">
             <label htmlFor="sales-phase">경매 단계</label>
@@ -171,17 +167,20 @@ export function MySalesPage() {
             ))}
           </section>
         )}
-        {view.status === 'loading' && <p className="market-message" role="status">판매 경매를 불러오는 중입니다.</p>}
+        {view.status === 'loading' && (
+          <p className="market-message account-history-message" role="status">판매 경매를 불러오는 중입니다.</p>
+        )}
         {view.status === 'login-required' && (
-          <div className="market-message">
+          <div className="market-message account-history-message">
             <p role="alert">판매 경매를 보려면 로그인해 주세요.</p>
             <a className="market-back" href={login}>로그인</a>
           </div>
         )}
         {view.status === 'failed' && (
-          <div className="market-message">
+          <div className="market-message account-history-message">
             <p role="alert">판매 경매를 불러오지 못했습니다.</p>
             <button type="button" disabled={retryBlocked} onClick={() => void load()}>다시 시도</button>
+            {retryBlocked && <p role="status">잠시 후 다시 시도할 수 있습니다.</p>}
           </div>
         )}
         {view.status === 'ready' && (view.items.length > 0 ? (
@@ -191,12 +190,14 @@ export function MySalesPage() {
               retryAt: csrfRetryDeadlines.current.get(auctionId) ?? 0, recovering: false });
           }} />
         ) : (
-          <p className="market-message" role="status">
-            {phase === undefined ? '아직 등록한 경매가 없습니다.' : '이 단계의 판매 경매가 없습니다.'}
-          </p>
+          <div className="market-message account-history-message">
+            <p role="status">{phase === undefined ? '아직 등록한 경매가 없습니다.' : '이 단계의 판매 경매가 없습니다.'}</p>
+            {phase === undefined ? <a className="market-back" href={inventoryPath}>판매할 아이템 보기</a>
+              : <a className="market-back" href={mySalesPath}>전체 판매 경매 보기</a>}
+          </div>
         ))}
         {view.status === 'ready' && view.nextCursor !== null && (
-          <div className="market-pagination">
+          <div className="market-message account-history-message">
             {view.more === 'invalid-cursor' ? (
               <>
                 <p role="alert">이 페이지를 이어 볼 수 없습니다.</p>
@@ -209,6 +210,7 @@ export function MySalesPage() {
                   onClick={() => void load(view.nextCursor, view.memberId)}>
                   {view.more === 'loading' ? '불러오는 중' : view.more === 'failed' ? '다시 시도' : '더 보기'}
                 </button>
+                {view.more === 'failed' && retryBlocked && <p role="status">잠시 후 다시 시도할 수 있습니다.</p>}
               </>
             )}
           </div>

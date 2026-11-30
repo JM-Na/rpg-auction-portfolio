@@ -1,3 +1,89 @@
+.account-arsenal .account-history-nav {
+  gap: 0.5rem;
+}
+
+.account-arsenal .account-history-nav [aria-current="page"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.account-arsenal .account-history-message {
+  padding: clamp(1rem, 3vw, 1.5rem);
+  text-align: start;
+}
+
+.account-history-message [role="alert"] {
+  color: #ffc0ab;
+}
+
+.account-history-message button + [role="status"] {
+  margin-block-start: 0.65rem;
+  color: var(--muted);
+}
+
+.account-arsenal .account-bid-row {
+  grid-template-columns: minmax(9rem, 14rem) minmax(0, 1fr) minmax(9rem, 14rem);
+}
+
+.account-arsenal .account-bid-row .market-price {
+  text-align: start;
+}
+
+.account-arsenal .account-bid-row time {
+  display: block;
+}
+
+.account-arsenal .account-bid-row .market-item a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.account-wallet-balances {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 1rem 0 0;
+}
+
+.account-wallet-balances > div {
+  display: grid;
+  align-content: center;
+  min-width: 0;
+  gap: 0.35rem;
+  padding: clamp(1rem, 3vw, 1.75rem);
+  border: 1px solid var(--line);
+  background: var(--plate) var(--surface);
+  box-shadow: var(--iron-trim);
+}
+
+.account-wallet-balances .account-wallet-available {
+  border-color: #bb956e;
+  background: linear-gradient(110deg, #4c251b45, #1c1716c9), var(--copper) center / 420px #493025;
+}
+
+.account-wallet-balances dt {
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.account-wallet-balances dd {
+  margin: 0;
+  font: 600 clamp(1.5rem, 3vw, 2.15rem) / 1.05 var(--price-font);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.account-wallet-balances .account-wallet-available dd {
+  color: var(--accent);
+  font-size: clamp(2rem, 4vw, 2.75rem);
+}
+
+.account-wallet-balances small {
+  font: 400 0.85rem "Arsenal Sans KR", system-ui, sans-serif;
+}
+
 .account-arsenal .account-item {
   display: grid;
   grid-template-columns: 4rem minmax(0, 1fr);
@@ -34,7 +120,30 @@
 }
 
 .account-arsenal .account-sale-row {
-  grid-template-columns: minmax(0, 1fr) minmax(9rem, auto) minmax(7.5rem, auto);
+  grid-template-columns: minmax(0, 1fr) minmax(8rem, 12rem) minmax(9rem, 14rem);
+}
+
+.account-arsenal .account-sale-row .market-price {
+  text-align: start;
+}
+
+.account-arsenal .account-sale-row .market-phase[data-phase="SOLD"] {
+  border-color: #708977;
+  color: #cce7d1;
+}
+
+.account-arsenal .account-sale-row .market-phase[data-phase="UNSOLD"],
+.account-arsenal .account-sale-row .market-phase[data-phase="CANCELLED"] {
+  border-color: #95877d;
+  color: #ddd1c5;
+}
+
+.account-arsenal .account-bid-row .market-price,
+.account-arsenal .account-sale-row .market-price,
+.account-arsenal .account-bid-row .market-item h2,
+.account-arsenal .account-sale-row .market-item h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .account-arsenal .account-sale-row .market-price button {
@@ -94,6 +203,25 @@
 }
 
 @media (max-width: 43rem) {
+  .account-wallet-balances,
+  .account-arsenal .account-bid-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-arsenal .account-bid-row .market-item,
+  .account-arsenal .account-bid-row .market-price,
+  .account-arsenal .account-bid-row .market-time {
+    grid-area: auto;
+  }
+
+  .account-arsenal .account-bid-row .market-price strong {
+    font-size: 1.5rem;
+  }
+
+  .account-arsenal .account-bid-row .market-price small {
+    display: inline;
+  }
+
   .account-arsenal .account-item {
     grid-template-columns: 2.75rem minmax(0, 1fr);
   }

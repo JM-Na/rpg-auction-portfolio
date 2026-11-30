@@ -191,6 +191,7 @@ export async function verifyBidHistory(page, { auctionId, amount, acceptedAt }) 
   await expect(history.getByRole('heading', { name: '경매 #' + auctionId })).toBeVisible();
   await expect(history.getByText(`${amount} Gold`, { exact: true })).toBeVisible();
   await expect(history.locator('time')).toHaveAttribute('datetime', acceptedAt);
+  return history.getByRole('link', { name: `경매 ${auctionId} 상세` });
 }
 
 export async function submitBidFromDialog(page, auctionId, dialog, amount) {

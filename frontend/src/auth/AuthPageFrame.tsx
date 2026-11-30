@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react';
 import { AuctionHeading } from '../market/AuctionArsenal';
 import { inventoryPath, myBidsPath, mySalesPath, walletPath } from '../market/marketRoutes';
-import '../market/market.css';
-import './auth-page.css';
 
 export function authDestinationLabel(destination: string) {
   switch (destination.split('?')[0]) {

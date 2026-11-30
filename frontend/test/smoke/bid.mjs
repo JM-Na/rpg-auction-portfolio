@@ -87,7 +87,7 @@ async function openSettledSale(page, auction, { phase, finalizedAt }) {
   await expect(row).toHaveCount(1);
   await expect(row.getByRole('link', { name: auction.itemName, exact: true }))
     .toHaveAttribute('href', '/market/' + auction.auctionId);
-  await expect(row.locator('time').last()).toHaveAttribute('datetime', finalizedAt);
+  await expect(row.getByText(/^정산 /)).toHaveAttribute('datetime', finalizedAt);
   return row;
 }
 
@@ -187,7 +187,7 @@ async function verifyCancellation(page, sellerId, environment) {
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('status').filter({ hasText: '판매 경매를 취소했습니다.' })).toBeVisible();
   await expect(row.getByText('취소', { exact: true })).toBeVisible();
-  await expect(row.locator('time').last()).toHaveAttribute('datetime', receipt.cancelledAt);
+  await expect(row.getByText(/^취소 /)).toHaveAttribute('datetime', receipt.cancelledAt);
   await expect(row.getByRole('button', { name: '판매 취소', exact: true })).toHaveCount(0);
 
   const returned = await openSingleItemInventory(page, auction);
@@ -706,7 +706,7 @@ async function verifyRecoveredCancellation(page, { auction, row, path, first, st
   await expect(page.getByRole('status').filter({ hasText: '판매 경매를 취소했습니다.' })).toBeVisible();
   await expect(recoveryDialog).toHaveCount(0);
   await expect(row.getByText('취소', { exact: true })).toBeVisible();
-  await expect(row.locator('time').last()).toHaveAttribute('datetime', cancelledAt);
+  await expect(row.getByText(/^취소 /)).toHaveAttribute('datetime', cancelledAt);
   await expect(recover).toHaveCount(0);
   assert.equal(await page.evaluate(key => globalThis.sessionStorage.getItem(key), storageKey), null,
     '취소 결과 확인 뒤 삭제된 미확정 취소 키');
@@ -873,10 +873,19 @@ try {
   beginStage('자동 정산과 판매 목록 검증', '경매 ' + auction.auctionId + ' 자동 정산과 판매 목록 검증');
   await environment.expireAuction({ ...auction, bidId: winningBid.bidId, bidderId: secondBidder.memberId });
   await verifySettlement(sellerPage, auction, firstBidder, secondBidder, environment);
+  beginStage('정산 후 세 지갑과 두 입찰자의 승인 내역 확인');
   await sellerPage.goto(walletPath);
   await assertWalletView(sellerPage, seller.memberId, initialGold + winningBidGold, 0);
-  await secondBidderPage.goto(walletPath);
-  await assertWalletView(secondBidderPage, secondBidder.memberId, initialGold - winningBidGold, 0);
+  for (const [bidder, bid, gold] of [
+    [firstBidder, firstBid, initialGold], [secondBidder, winningBid, initialGold - winningBidGold],
+  ]) {
+    await bidder.page.goto(walletPath);
+    await assertWalletView(bidder.page, bidder.memberId, gold, 0);
+    const detailLink = await verifyBidHistory(bidder.page, bid);
+    await detailLink.click();
+    await expect(bidder.page).toHaveURL('/market/' + auction.auctionId);
+    await expect(bidder.page.locator('[data-phase="SOLD"]')).toBeVisible();
+  }
 
   beginStage('같은 상세 탭에서 최고 입찰자 제한·추월 후 재입찰·마감 상태 확인');
   await verifyRebidAfterOutbid(browser, environment);

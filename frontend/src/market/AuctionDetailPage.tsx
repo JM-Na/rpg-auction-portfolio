@@ -9,7 +9,6 @@ import { AuctionDetailQueryError, fetchAuctionDetail, filterParams, phases, read
   type AuctionDetail } from './auctionQuery';
 import { loginHref, readAuctionId } from './marketRoutes';
 import { clearPendingBids } from './pendingBid';
-import './market.css';
 
 type DetailView = { status: 'loading' | 'invalid-id' | 'missing' | 'failed' } | {
   status: 'ready';

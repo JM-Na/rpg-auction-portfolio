@@ -54,6 +54,9 @@ test('기본 목록은 BIDDING을 조회하고 표시 순서와 가격을 유지
   await expect(page.getByRole('listitem').last().getByText('1,500 Gold', { exact: true })).toBeVisible();
   await expect(page.locator('time').first()).toHaveAttribute('datetime', end);
   await expect(page.getByRole('button', { name: '더 보기' })).toHaveCount(0);
+  const search = page.getByRole('button', { name: '검색' });
+  await expect(search).toHaveCSS('background-color', 'rgb(98, 53, 39)');
+  await expect(search).toHaveCSS('color', 'rgb(255, 240, 216)');
 
   await page.setViewportSize({ width: 375, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);

@@ -1,6 +1,5 @@
 import dawnpathSword from '../assets/arsenal/dawnpath-sword.svg';
 import guildCrest from '../assets/arsenal/guild-crest.svg';
-import './auction-arsenal.css';
 
 export function AuctionHeading({ title }: { title: string }) {
   return (
