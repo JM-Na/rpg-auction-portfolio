@@ -9,7 +9,9 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.r2dbc.pool.ConnectionPool;
@@ -73,7 +75,7 @@ class AuctionSettlementBatchIntegrationTest {
         execute("UPDATE auctions SET current_bid_id = NULL WHERE current_bid_id IS NOT NULL");
         execute("DELETE FROM bids");
         execute("DELETE FROM auctions");
-        batch = new AuctionSettlementBatch(store, settlement);
+        batch = new AuctionSettlementBatch(store, settlement, logOnlyAlerts());
         due = store.databaseTime().block(WAIT).minusMinutes(1);
     }
 
@@ -146,7 +148,7 @@ class AuctionSettlementBatchIntegrationTest {
         assertThat(openIds()).containsExactly(failed, tied.getLast(), future);
 
         setOwner(failed, seller);
-        var restartedBatch = new AuctionSettlementBatch(store, settlement);
+        var restartedBatch = new AuctionSettlementBatch(store, settlement, logOnlyAlerts());
         restartedBatch.runBatch().block(WAIT);
 
         assertThat(openIds()).containsExactly(future);
@@ -223,7 +225,7 @@ class AuctionSettlementBatchIntegrationTest {
         var firstEnded = new CompletableFuture<Long>();
         var secondStarted = new CompletableFuture<Long>();
         var secondEnded = new CompletableFuture<Void>();
-        var observedBatch = new AuctionSettlementBatch(store, settlement) {
+        var observedBatch = new AuctionSettlementBatch(store, settlement, logOnlyAlerts()) {
             /** 첫 호출로 커서를 준비하고, 이후 두 번의 스케줄 실행 시각을 기록한다. */
             @Override
             Mono<Void> runBatch() {
@@ -286,7 +288,7 @@ class AuctionSettlementBatchIntegrationTest {
                 });
             }
         };
-        var observedBatch = new AuctionSettlementBatch(observedStore, settlement);
+        var observedBatch = new AuctionSettlementBatch(observedStore, settlement, logOnlyAlerts());
 
         try (var blocker = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())) {
             var runningBatch = observedBatch.runBatch().toFuture();
@@ -316,6 +318,180 @@ class AuctionSettlementBatchIntegrationTest {
         assertThat(saleState(auctionId)).isEqualTo(committed);
         assertThat(output.getAll()).contains("fetched=0 sold=0 unsold=0 skipped=0 failed=0",
                 "oldestOverdueMs=0 candidateQuery=OK lagQuery=OK");
+    }
+
+    /** 실제 낙찰 실패와 미정산 지연을 따로 알리고, 소유권 원인을 해소하면 같은 ID로 회복시킨다. */
+    @Test
+    void notifiesRepeatedSettlementFailureAndBacklogThenRecovers(CapturedOutput output) throws Exception {
+        long auctionId = insertAuctions(1, due.minusMinutes(1)).getFirst();
+        long originalOwner = sellerOf(auctionId);
+        long winner = addWinningBid(auctionId);
+        setOwner(auctionId, winner);
+
+        try (var receiver = new MockSettlementWebhook(ignored -> new MockSettlementWebhook.Reply(200));
+                var monitor = webhookAlerts(receiver)) {
+            var observedBatch = new AuctionSettlementBatch(store, settlement, monitor);
+            observedBatch.runBatch().block(WAIT);
+            observedBatch.runBatch().block(WAIT);
+            assertThat(output.getAll()).doesNotContain("Auction settlement alert phase=OPENED");
+            assertThat(saleState(auctionId).status()).isEqualTo("OPEN");
+            assertThat(saleState(auctionId).winnerReserved()).isEqualTo(250L);
+
+            observedBatch.runBatch().block(WAIT);
+            var failure = receiver.next();
+            var overdue = receiver.next();
+            assertThat(failure.body()).contains("OPENED · SETTLEMENT_FAILURE", "개별 실패 1", "후보 조회 OK");
+            assertThat(overdue.body()).contains("OPENED · OVERDUE");
+            observedBatch.runBatch().block(WAIT);
+            assertThat(receiver.unexpected()).isNull();
+
+            setOwner(auctionId, originalOwner);
+            observedBatch.runBatch().block(WAIT);
+            SaleState settled = saleState(auctionId);
+            assertThat(settled.status()).isEqualTo("CLOSED");
+            assertThat(settled.sellerAvailable()).isEqualTo(1_250L);
+            assertThat(settled.winnerReserved()).isZero();
+            assertThat(settled.owner()).isEqualTo(winner);
+            assertThat(output.getAll()).doesNotContain("Auction settlement alert phase=RECOVERED");
+
+            observedBatch.runBatch().block(WAIT);
+            assertRecovery(receiver.next(), "SETTLEMENT_FAILURE", failure);
+            assertRecovery(receiver.next(), "OVERDUE", overdue);
+            observedBatch.runBatch().block(WAIT);
+            assertThat(saleState(auctionId)).isEqualTo(settled);
+            assertThat(receiver.unexpected()).isNull();
+        }
+    }
+
+    /** 실제 후보 SELECT 대기로 통계를 세 번 건너뛰어도 후보 조회 알림만 발생한다. */
+    @Test
+    void candidateTimeoutAlertDoesNotAlsoReportSkippedLag(CapturedOutput output) throws Exception {
+        long auctionId = insertAuctions(1, due).getFirst();
+        try (var receiver = new MockSettlementWebhook(ignored -> new MockSettlementWebhook.Reply(200));
+                var monitor = webhookAlerts(receiver)) {
+            var observedBatch = new AuctionSettlementBatch(store, settlement, monitor);
+            try (var blocker = DriverManager.getConnection(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(),
+                    POSTGRES.getPassword())) {
+                lockAuctionReads(blocker);
+                observedBatch.runBatch().block(WAIT);
+                observedBatch.runBatch().block(WAIT);
+                assertThat(output.getAll()).doesNotContain("Auction settlement alert phase=OPENED");
+                observedBatch.runBatch().block(WAIT);
+                blocker.rollback();
+            }
+
+            var opened = receiver.next();
+            assertThat(opened.body()).contains("OPENED · CANDIDATE_QUERY_FAILURE", "후보 조회 TIMEOUT", "지연 통계 SKIPPED");
+            assertThat(openIds()).containsExactly(auctionId);
+            observedBatch.runBatch().block(WAIT);
+            assertThat(openIds()).isEmpty();
+            observedBatch.runBatch().block(WAIT);
+            assertRecovery(receiver.next(), "CANDIDATE_QUERY_FAILURE", opened);
+            assertThat(receiver.unexpected()).isNull();
+            assertThat(output.getAll()).doesNotContain("kind=LAG_QUERY_FAILURE", "kind=OVERDUE");
+        }
+    }
+
+    /** 통계 SQL만 실패하는 동안 낙찰을 한 번 커밋하고, 통계 관측이 돌아오면 알림을 닫는다. */
+    @Test
+    void lagQueryFailureAlertPreservesCommittedSale(CapturedOutput output) throws Exception {
+        long auctionId = insertAuctions(1, due).getFirst();
+        long winner = addWinningBid(auctionId);
+        var lagBroken = new AtomicBoolean(true);
+        try (var receiver = new MockSettlementWebhook(ignored -> new MockSettlementWebhook.Reply(200));
+                var monitor = webhookAlerts(receiver)) {
+            var observedBatch = new AuctionSettlementBatch(storeWithLagFailure(lagBroken), settlement, monitor);
+            observedBatch.runBatch().block(WAIT);
+            SaleState settled = saleState(auctionId);
+            assertThat(settled.status()).isEqualTo("CLOSED");
+            assertThat(settled.owner()).isEqualTo(winner);
+            assertThat(settled.sellerAvailable()).isEqualTo(1_250L);
+            assertThat(settled.winnerReserved()).isZero();
+
+            observedBatch.runBatch().block(WAIT);
+            assertThat(output.getAll()).doesNotContain("Auction settlement alert phase=OPENED");
+            observedBatch.runBatch().block(WAIT);
+            var opened = receiver.next();
+            assertThat(opened.body()).contains("OPENED · LAG_QUERY_FAILURE", "후보 조회 OK", "지연 통계 ERROR", "unavailable");
+
+            lagBroken.set(false);
+            observedBatch.runBatch().block(WAIT);
+            observedBatch.runBatch().block(WAIT);
+            assertRecovery(receiver.next(), "LAG_QUERY_FAILURE", opened);
+            assertThat(saleState(auctionId)).isEqualTo(settled);
+            assertThat(receiver.unexpected()).isNull();
+        }
+    }
+
+    /** 수신 응답이 대기 중이어도 스케줄러의 다음 호출이 낙찰을 커밋하고 503 이후에도 배치가 계속된다. */
+    @Test
+    void failingWebhookDoesNotBlockNextScheduledBatch(CapturedOutput output) throws Exception {
+        var lagBroken = new AtomicBoolean(true);
+        var releaseResponse = new CountDownLatch(1);
+        try (var receiver = new MockSettlementWebhook(ignored -> new MockSettlementWebhook.Reply(503, null, releaseResponse));
+                var monitor = webhookAlerts(receiver)) {
+            var scheduler = new AuctionSettlementScheduler(
+                    new AuctionSettlementBatch(storeWithLagFailure(lagBroken), settlement, monitor));
+            scheduler.settleDueAuctions();
+            scheduler.settleDueAuctions();
+            scheduler.settleDueAuctions();
+            assertThat(receiver.next().body()).contains("OPENED · LAG_QUERY_FAILURE");
+
+            long auctionId = insertAuctions(1, due).getFirst();
+            long winner = addWinningBid(auctionId);
+            lagBroken.set(false);
+            scheduler.settleDueAuctions();
+            assertThat(output.getAll()).doesNotContain("Auction settlement webhook failed");
+            SaleState settled = saleState(auctionId);
+            assertThat(settled.status()).isEqualTo("CLOSED");
+            assertThat(settled.owner()).isEqualTo(winner);
+            assertThat(settled.sellerAvailable()).isEqualTo(1_250L);
+            assertThat(settled.winnerReserved()).isZero();
+
+            releaseResponse.countDown();
+            awaitWebhookFailure(output);
+            scheduler.settleDueAuctions();
+            assertThat(output.getAll()).contains("Auction settlement alert phase=RECOVERED kind=LAG_QUERY_FAILURE");
+            assertThat(output.getAll()).doesNotContain("probe-token");
+            assertThat(receiver.unexpected()).isNull();
+            assertThat(saleState(auctionId)).isEqualTo(settled);
+        } finally {
+            releaseResponse.countDown();
+        }
+    }
+
+    private SettlementBatchStore storeWithLagFailure(AtomicBoolean lagBroken) {
+        return new SettlementBatchStore(db, transactionManager) {
+            @Override
+            Mono<Long> oldestOverdueMillis() {
+                if (lagBroken.get()) {
+                    return db.sql("SELECT missing_settlement_lag_fixture_column")
+                            .map(row -> row.get(0, Long.class)).one();
+                }
+                return super.oldestOverdueMillis();
+            }
+        };
+    }
+
+    private SettlementAlertMonitor webhookAlerts(MockSettlementWebhook receiver) {
+        return new SettlementAlertMonitor("isolated", "fixture-release", new DiscordSettlementWebhook(receiver.uri()));
+    }
+
+    private void assertRecovery(MockSettlementWebhook.Request recovered, String kind, MockSettlementWebhook.Request opened) {
+        assertThat(recovered.body()).contains("RECOVERED · " + kind, "미정산 지연(ms) 0");
+        assertThat(recovered.alertId()).isEqualTo(opened.alertId());
+    }
+
+    private void awaitWebhookFailure(CapturedOutput output) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (output.getAll().lines().anyMatch(line -> line.contains("Auction settlement webhook failed")
+                    && line.contains("status=503"))) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("Webhook 503 result was not logged");
     }
 
     /** 정산 후보의 마감 전, 정확한 마감 시각, 밀리초 미만 및 일반 지연을 구분한다. */
@@ -517,6 +693,10 @@ class AuctionSettlementBatchIntegrationTest {
 
     private record SaleState(String status, OffsetDateTime finalizedAt, long owner, long sellerAvailable,
                              long winnerReserved) {
+    }
+
+    private SettlementAlertMonitor logOnlyAlerts() {
+        return new SettlementAlertMonitor("test", "fixture", null);
     }
 
     /** 아이템 소유권을 바꿔 정산 불변식 위반을 만들거나 복구한다. */

@@ -26,7 +26,7 @@ class AuctionSettlementBatchTimeoutTest {
 
     private final SettlementBatchStore store = mock(SettlementBatchStore.class);
     private final AuctionSettlementService settlement = mock(AuctionSettlementService.class);
-    private final AuctionSettlementBatch batch = new AuctionSettlementBatch(store, settlement);
+    private final AuctionSettlementBatch batch = new AuctionSettlementBatch(store, settlement, mock(SettlementAlertMonitor.class));
 
     /** 가상 시간 테스트에서는 DB 트랜잭션 없이 조회 흐름 자체를 실행한다. */
     @BeforeEach

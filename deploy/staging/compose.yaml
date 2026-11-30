@@ -26,6 +26,8 @@ services:
       FLYWAY_URL: jdbc:postgresql://db:5432/rpg_auction_staging
       SERVER_FORWARD_HEADERS_STRATEGY: native
       SERVER_REACTIVE_SESSION_COOKIE_SECURE: 'true'
+      AUCTION_SETTLEMENT_ALERTS_ENVIRONMENT: staging
+      AUCTION_SETTLEMENT_ALERTS_RELEASE_DIRECTORY: "${RPG_STAGING_RELEASE_DIR:?set the absolute release directory}"
     depends_on:
       db:
         condition: service_healthy

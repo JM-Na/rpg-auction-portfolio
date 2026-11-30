@@ -67,6 +67,16 @@ test -s "$RPG_STAGING_RELEASE_DIR/app.jar" &&
 
 DB 준비 후 Spring이 Flyway를 적용한다. Spring의 경매 조회가 준비되면 게이트웨이가 시작한다. 원격 검증은 `ssh -N -L 18443:127.0.0.1:18443 <staging-host>`로 연결하고, 같은 URL의 `/market`, `/signup`, `/account/inventory`에서 화면과 로그인 복귀를 확인한다. 사용 중인 호스트 포트가 있으면 `RPG_STAGING_HTTPS_PORT`와 접속 URL을 함께 바꾼다.
 
+### 정산 운영 알림 켜기
+
+기본 Compose와 오프라인 복구는 정산 알림의 발생·회복을 앱 로그로 기록한다. Discord를 연결할 스테이징에서만 배포 환경의 비밀값 `RPG_STAGING_SETTLEMENT_DISCORD_WEBHOOK_URL`에 비공개 채널의 HTTPS Webhook URL을 주입하고 `compose.alerts.yaml`을 함께 사용한다. 같은 스테이징을 관리할 때 동일한 Compose 파일을 지정한다. [선택 Compose 설정](../deploy/staging/compose.alerts.yaml) · [알림 기준과 대응](bidding-db-design.md#정산-운영-알림)
+
+```bash
+staging -f deploy/staging/compose.alerts.yaml config --quiet
+```
+
+처음 실행할 때는 위와 같은 `-f` 옵션으로 `up -d --wait`를 실행한다. 실행 중인 스테이징은 다음 릴리스 전환 때 `app`과 `web`을 같은 설정으로 전환한다. 전환과 복귀 모두 `RPG_STAGING_RELEASE_DIR`을 바꾸면 앱이 JAR 마운트에 쓰는 그 경로의 마지막 디렉터리 이름에서 알림에 표시할 전체 SHA를 읽는다. 설정을 검증할 때는 `config --quiet`으로 Webhook URL의 콘솔 출력을 피한다. [릴리스 전환과 복귀](#릴리스-전환과-복귀)
+
 ## 스테이징 HTTPS 검사
 
 `Staging HTTPS`는 `main` 대상 PR과 `main` 푸시에서 `deploy/staging/**`, 검사 워크플로, 공용 검증 스크립트 또는 프론트 검증 도구 설정이 바뀌면 실행된다. 현재 커밋의 Spring JAR와 프론트 빌드 한 벌을 검증한다. [Staging HTTPS 워크플로](../.github/workflows/staging-https.yml) · [이슈 #120](https://github.com/JM-Na/rpg-auction/issues/120)
@@ -97,18 +107,20 @@ backup=$(bash scripts/staging-db-backup.sh backup "$source_project" "$staging_di
 
 명령이 성공하면 `backup`에 완료 백업의 경로가 저장된다. `archive.dump`와 `gold-and-items.json`은 동일한 PostgreSQL 읽기 스냅샷을 사용한다. 덤프를 끝까지 읽어 검증하고 두 파일의 SHA-256을 만든 뒤 같은 파일 시스템에서 임시 디렉터리를 `backup-*`로 이름을 바꾼다. 실패하면 임시 파일을 정리한다. 중단 뒤 남은 `.partial.*`는 복원 대상으로 사용하지 않는다. [pg_dump의 스냅샷 옵션](https://www.postgresql.org/docs/17/app-pgdump.html) · [이슈 #121](https://github.com/JM-Na/rpg-auction/issues/121)
 
-백업이 성공하면 새 릴리스를 지정하고 전환한다.
+백업이 성공하면 새 릴리스를 지정하고 전환한다. Discord를 켠 스테이징은 아래 `release_options`에 `-f deploy/staging/compose.alerts.yaml`을 넣는다. 복귀에서도 같은 옵션을 사용한다.
 
 ```bash
 export RPG_STAGING_RELEASE_DIR="$staging_dir/releases/<다음-릴리스-SHA>"
+release_options=()
+# Discord를 켠 스테이징에서는 release_options=(-f deploy/staging/compose.alerts.yaml)
 test -n "${backup:-}" &&
   (cd -- "$backup" && sha256sum --check SHA256SUMS) &&
   test -s "$RPG_STAGING_RELEASE_DIR/app.jar" &&
   test -s "$RPG_STAGING_RELEASE_DIR/web/index.html" &&
-  staging config --quiet &&
-  staging stop web &&
-  staging up -d --wait app &&
-  staging up -d --wait --no-deps --force-recreate web &&
+  staging "${release_options[@]}" config --quiet &&
+  staging "${release_options[@]}" stop web &&
+  staging "${release_options[@]}" up -d --wait app &&
+  staging "${release_options[@]}" up -d --wait --no-deps --force-recreate web &&
   curl --noproxy localhost --fail --cacert "$RPG_STAGING_TLS_DIR/cert.pem" \
     "https://localhost:${RPG_STAGING_HTTPS_PORT:-18443}/auctions?limit=1"
 ```

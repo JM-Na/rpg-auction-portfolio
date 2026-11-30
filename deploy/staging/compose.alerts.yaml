@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      AUCTION_SETTLEMENT_ALERTS_WEBHOOK_ENABLED: 'true'
+      AUCTION_SETTLEMENT_ALERTS_WEBHOOK_URL: "${RPG_STAGING_SETTLEMENT_DISCORD_WEBHOOK_URL:?set the private Discord webhook URL}"
