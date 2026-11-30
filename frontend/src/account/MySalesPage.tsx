@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { subscribeToSessionChanges } from '../auth/sessionChanges';
+import { AuctionHeading, AuctionItemArt } from '../market/AuctionArsenal';
 import { goldFormat, timeFormat } from '../market/auctionPresentation';
 import { phases, type AuctionDetail } from '../market/auctionQuery';
 import { inventoryPath, loginHref, mySalesPath, readMySalesPhase, walletPath } from '../market/marketRoutes';
@@ -9,6 +10,7 @@ import { clearPendingCancellation, readPendingCancellations, type PendingCancell
 import { SaleCancellationDialog, type CancellationNotice, type CancellationTarget } from './SaleCancellationDialog';
 import { useAccountPage } from './useAccountPage';
 import '../market/market.css';
+import './account-arsenal.css';
 
 function saleTiming(auction: AuctionDetail) {
   if (auction.finalizedAt !== null) {
@@ -31,10 +33,13 @@ function SaleResults({ items, unconfirmed, onCancel }: {
         const priceLabel = auction.phase === 'SOLD' ? '낙찰가'
           : auction.highestBidGold === null ? '시작가' : '최고가';
         return (
-          <li className="market-row" key={auction.auctionId}>
-            <div className="market-item">
-              <h2><a href={`/market/${auction.auctionId}`}>{auction.itemName}</a></h2>
-              <span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span>
+          <li className="market-row account-sale-row" key={auction.auctionId}>
+            <div className="account-item">
+              <AuctionItemArt itemName={auction.itemName} />
+              <div className="market-item">
+                <h2><a href={`/market/${auction.auctionId}`}>{auction.itemName}</a></h2>
+                <span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span>
+              </div>
             </div>
             <div className="market-time sales-timing">
               <time dateTime={auction.listedAt}>등록 {timeFormat.format(new Date(auction.listedAt))}</time>
@@ -56,6 +61,8 @@ export function MySalesPage() {
   const [phase] = useState(() => readMySalesPhase(window.location.search));
   const [target, setTarget] = useState<CancellationTarget | null>(null);
   const [cancellationNotice, setCancellationNotice] = useState<CancellationNotice | null>(null);
+  const resultStatus = useRef<HTMLParagraphElement>(null);
+  const recoveryFocus = useRef<Pick<PendingCancellation, 'memberId' | 'auctionId'> | null>(null);
   // 취소 POST 전 CSRF 대기는 판매 화면에서 확인창을 다시 열어도 유지한다.
   const csrfRetryDeadlines = useRef(new Map<string, number>());
   const readPage = useCallback((cursor: string | null, signal: AbortSignal, memberId?: string) =>
@@ -70,11 +77,17 @@ export function MySalesPage() {
   })) : [];
 
   useEffect(() => {
+    // 취소 후 목록에서 시작 버튼이 사라질 수 있으므로 결과 안내를 다음 초점으로 사용한다.
+    if (cancellationNotice) resultStatus.current?.focus();
+  }, [cancellationNotice]);
+
+  useEffect(() => {
     function revalidateOnFocus() {
       if (document.visibilityState === 'visible') reload({ respectRetryAfter: true });
     }
 
     const unsubscribe = subscribeToSessionChanges(change => {
+      recoveryFocus.current = null;
       setTarget(null);
       setCancellationNotice(null);
       csrfRetryDeadlines.current.clear();
@@ -83,6 +96,7 @@ export function MySalesPage() {
     });
     function hideCachedDialog(event: PageTransitionEvent) {
       if (!event.persisted) return;
+      recoveryFocus.current = null;
       flushSync(() => {
         setTarget(null);
         setCancellationNotice(null);
@@ -98,6 +112,7 @@ export function MySalesPage() {
   }, [expireSession, reload]);
 
   function sessionChanged(expired: boolean) {
+    recoveryFocus.current = null;
     setTarget(null);
     csrfRetryDeadlines.current.clear();
     if (expired) {
@@ -110,20 +125,15 @@ export function MySalesPage() {
   }
 
   return (
-    <main className="market">
-      <header className="market-heading">
-        <div className="market-heading-content">
-          <span className="market-brand">RPG 경매장</span>
-          <h1>내 판매 경매</h1>
-        </div>
-      </header>
+    <main className="market auction-arsenal account-arsenal">
+      <AuctionHeading title="내 판매 경매" />
       <div className="market-content">
         <nav className="market-links" aria-label="경매 메뉴">
           <a className="market-back" href="/market">경매 목록으로</a>
           <a className="market-back" href={inventoryPath}>내 인벤토리</a>
           <a className="market-back" href={walletPath}>내 Gold 지갑</a>
         </nav>
-        <form className="market-filters" action={mySalesPath} method="get">
+        <form className="market-filters account-sale-filter" action={mySalesPath} method="get">
           <div className="market-select">
             <label htmlFor="sales-phase">경매 단계</label>
             <select id="sales-phase" name="phase" defaultValue={phase ?? ''}>
@@ -133,18 +143,34 @@ export function MySalesPage() {
           </div>
           <button type="submit">적용</button>
         </form>
-        {cancellationNotice && <p className="market-message" role={cancellationNotice.role}>
-          {cancellationNotice.message}
-        </p>}
-        {unconfirmed.map(sale => (
-          <div className="market-message" key={sale.auctionId}>
-            <p role="status">{sale.label}의 취소 결과를 확인하지 못했습니다.</p>
-            <button type="button" aria-label={`${sale.label} 취소 결과 다시 확인`} onClick={() => {
-              setCancellationNotice(null);
-              setTarget(sale);
-            }}>취소 결과 다시 확인</button>
+        {cancellationNotice && (
+          <div className="market-message account-result">
+            <p ref={resultStatus} tabIndex={-1} role={cancellationNotice.role}>{cancellationNotice.message}</p>
+            {cancellationNotice.role === 'status' && <a className="market-back" href={inventoryPath}>반환 아이템 확인</a>}
           </div>
-        ))}
+        )}
+        {unconfirmed.length > 0 && (
+          <section className="market-message account-recovery" aria-labelledby="sales-recovery-heading">
+            <h2 id="sales-recovery-heading">미확정 판매 취소</h2>
+            {unconfirmed.map(sale => (
+              <div className="inventory-recovery" key={sale.auctionId}>
+                <span role="status">{sale.label}의 취소 결과를 확인하지 못했습니다.</span>
+                <button type="button" aria-label={`${sale.label} 취소 결과 다시 확인`}
+                  ref={button => {
+                    // 재조회 뒤 같은 회원의 취소 기록을 찾되 사용자가 옮긴 초점은 유지한다.
+                    const expected = recoveryFocus.current;
+                    if (!button || expected?.memberId !== sale.memberId || expected.auctionId !== sale.auctionId) return;
+                    recoveryFocus.current = null;
+                    if (document.activeElement === document.body) button.focus();
+                  }}
+                  onClick={() => {
+                    setCancellationNotice(null);
+                    setTarget(sale);
+                  }}>취소 결과 다시 확인</button>
+              </div>
+            ))}
+          </section>
+        )}
         {view.status === 'loading' && <p className="market-message" role="status">판매 경매를 불러오는 중입니다.</p>}
         {view.status === 'login-required' && (
           <div className="market-message">
@@ -203,7 +229,10 @@ export function MySalesPage() {
             }}
             onDismiss={refresh => {
               setTarget(null);
-              if (refresh) reload({ respectRetryAfter: true });
+              if (refresh) {
+                recoveryFocus.current = target.recovering ? target : null;
+                reload({ respectRetryAfter: true });
+              }
             }}
             onSessionChange={sessionChanged} />
         )}

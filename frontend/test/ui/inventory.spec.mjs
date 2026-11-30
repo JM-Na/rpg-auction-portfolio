@@ -24,6 +24,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('경매 목록에서 진입해 서버 순서와 보관 상태를 표시하고 실제 ID로 상세 화면을 연다', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.route('**/auctions?**', route => route.fulfill({ json: { items: [], nextCursor: null } }));
   await page.route(api, route => sendPage(route, [available, held]));
   await page.route('**/auctions/' + held.holdingAuctionId, route => route.fulfill({ json: {
@@ -35,11 +36,14 @@ test('경매 목록에서 진입해 서버 순서와 보관 상태를 표시하�
   await page.goto('/market');
   await page.getByRole('link', { name: '내 인벤토리' }).click();
   await expect(page).toHaveURL(path);
+  await expect(page.getByText('성채 병기고', { exact: true })).toBeVisible();
   const rows = page.getByRole('listitem');
   await expect(rows.getByRole('heading')).toHaveText([available.itemName, held.itemName]);
   await expect(rows.nth(0)).toContainText('판매 가능');
+  await expect(rows.nth(0).getByRole('button', { name: '판매 등록' })).toBeVisible();
   await expect(rows.nth(0).getByRole('link')).toHaveCount(0);
   await expect(rows.nth(1)).toContainText('경매 보관 중');
+  await expect(rows.nth(1).getByRole('button', { name: '판매 등록' })).toHaveCount(0);
   await rows.nth(1).getByRole('link', { name: '경매 상세' }).click();
   await expect(page).toHaveURL('/market/' + held.holdingAuctionId);
   await expect(page.getByRole('heading', { name: held.itemName })).toBeVisible();

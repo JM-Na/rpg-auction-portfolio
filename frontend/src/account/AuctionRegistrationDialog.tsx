@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { AuthRequestError, fetchCsrf } from '../auth/authApi';
+import { AuctionItemArt } from '../market/AuctionArsenal';
 import { goldFormat, timeFormat } from '../market/auctionPresentation';
+import { trackDialogViewport } from '../market/dialogViewport';
 import { maximumStartingBid, postAuctionRegistration, type AuctionRegistrationReceipt } from './auctionRegistrationApi';
 import { clearPendingRegistration, delayPendingRegistration, readPendingRegistration, savePendingRegistration,
   type PendingRegistration } from './pendingRegistration';
@@ -35,13 +37,28 @@ export function AuctionRegistrationDialog({ selection, memberId, visible, onClos
   const [receipt, setReceipt] = useState<AuctionRegistrationReceipt | null>(null);
   const [rejected, setRejected] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const dialogElement = useRef<HTMLDialogElement | null>(null);
+  const receiptStatus = useRef<HTMLParagraphElement>(null);
+
+  // 계정 재확인 중에는 모달을 숨기되, 같은 회원이 돌아오면 현재 입력과 제출 상태를 이어간다.
   const updateDialog = useCallback((dialog: HTMLDialogElement | null) => {
+    dialogElement.current = dialog;
     if (!dialog) return;
-    if (visible && !dialog.open) dialog.showModal();
-    if (!visible && dialog.open) dialog.close();
+    if (!visible) {
+      if (dialog.open) dialog.close();
+      return;
+    }
+    if (!dialog.open) {
+      dialog.showModal();
+      dialog.querySelector<HTMLElement>('[data-registration-focus]')?.focus();
+    }
+    return trackDialogViewport(dialog);
   }, [visible]);
 
   useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    if (receipt && visible) receiptStatus.current?.focus();
+  }, [receipt, visible]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -161,19 +178,29 @@ export function AuctionRegistrationDialog({ selection, memberId, visible, onClos
   }
 
   function close() {
-    if (!pending.current) onClose(receipt !== null || rejected);
+    if (pending.current) return;
+    // 네이티브 닫기 동작이 모달을 연 버튼으로 초점을 돌린 다음 화면 상태를 갱신한다.
+    dialogElement.current?.close();
+    onClose(receipt !== null || rejected);
   }
 
   return (
-    <dialog className="market-action-dialog" ref={updateDialog} aria-labelledby="registration-title" onCancel={event => {
+    <dialog className="market-action-dialog account-sale-dialog" ref={updateDialog} aria-labelledby="registration-title" onCancel={event => {
       event.preventDefault();
       close();
     }}>
-      <h2 id="registration-title">{selection.kind === 'new' ? '판매 등록' : '등록 요청 복구'}</h2>
-      {selection.kind === 'new' && <p>{selection.itemName}</p>}
+      <h2 id="registration-title" tabIndex={-1} data-registration-focus={selection.kind === 'recovery' ? '' : undefined}>
+        {selection.kind === 'new' ? '판매 등록' : '등록 요청 복구'}
+      </h2>
+      {selection.kind === 'new' && (
+        <div className="account-item account-dialog-item">
+          <AuctionItemArt itemName={selection.itemName} />
+          <p>{selection.itemName}</p>
+        </div>
+      )}
       {receipt ? (
         <>
-          <p role="status">경매 등록 완료</p>
+          <p ref={receiptStatus} tabIndex={-1} role="status">경매 등록 완료</p>
           <dl className="market-detail-facts">
             <div><dt>입찰 시작</dt><dd><time dateTime={receipt.startsAt}>{timeFormat.format(new Date(receipt.startsAt))}</time></dd></div>
             <div><dt>마감</dt><dd><time dateTime={receipt.endsAt}>{timeFormat.format(new Date(receipt.endsAt))}</time></dd></div>
@@ -192,7 +219,7 @@ export function AuctionRegistrationDialog({ selection, memberId, visible, onClos
             <>
               <div>
                 <label htmlFor="registration-gold">시작가 (Gold)</label>
-                <input id="registration-gold" inputMode="numeric" value={gold} readOnly={busy}
+                <input id="registration-gold" inputMode="numeric" value={gold} readOnly={busy} data-registration-focus=""
                   aria-invalid={Boolean(errors.gold)} aria-describedby={errors.gold ? 'registration-gold-error' : undefined}
                   onChange={event => { setGold(event.target.value); setErrors(previous => ({ ...previous, gold: '' })); }} />
                 {errors.gold && <p id="registration-gold-error">{errors.gold}</p>}
@@ -208,7 +235,7 @@ export function AuctionRegistrationDialog({ selection, memberId, visible, onClos
                 </select>
                 {errors.hours && <p id="registration-duration-error">{errors.hours}</p>}
               </div>
-              <p>등록 후 5분 뒤 입찰이 시작됩니다. 경매 기간은 입찰 시작부터 계산합니다.</p>
+              <p className="account-sale-guidance">등록 후 5분 뒤 입찰이 시작됩니다. 경매 기간은 입찰 시작부터 계산합니다.</p>
             </>
           )}
           {notice && <p role="alert">{notice}</p>}

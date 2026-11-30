@@ -1,0 +1,124 @@
+.account-arsenal .account-item {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.account-arsenal .account-item .arsenal-art {
+  grid-area: 1 / 1;
+}
+
+.account-arsenal .account-item .market-item {
+  grid-area: 1 / 2;
+}
+
+/* 판매 행은 경매 상세 링크와 취소 버튼을 각각 누를 수 있어야 한다. */
+.account-arsenal .market-item a::after {
+  content: none;
+}
+
+.account-arsenal .inventory-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.account-arsenal .inventory-row .market-phase[data-status="AVAILABLE"] {
+  border-color: #708977;
+  color: #cce7d1;
+}
+
+.account-arsenal .inventory-row .market-phase[data-status="AUCTION_HELD"] {
+  border-color: #92745a;
+  color: #ffd5a7;
+}
+
+.account-arsenal .account-sale-row {
+  grid-template-columns: minmax(0, 1fr) minmax(9rem, auto) minmax(7.5rem, auto);
+}
+
+.account-arsenal .account-sale-row .market-price button {
+  margin-block-start: 0.35rem;
+}
+
+.account-arsenal .account-sale-filter {
+  grid-template-columns: minmax(0, 13rem) auto;
+  justify-content: start;
+  margin-block-start: 1rem;
+}
+
+.account-arsenal .account-recovery,
+.account-arsenal .account-result {
+  text-align: start;
+}
+
+.account-arsenal .account-recovery h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.25rem;
+}
+
+.account-arsenal .inventory-recovery {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+
+.account-arsenal .account-dialog-item {
+  margin-block-end: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.account-sale-dialog {
+  overscroll-behavior: contain;
+}
+
+.account-sale-dialog .account-sale-guidance {
+  margin: 0 0 0.75rem;
+  padding: 0.65rem 0.75rem;
+  border-inline-start: 2px solid var(--accent);
+  background: #181a1b;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.account-sale-dialog form .account-sale-guidance {
+  margin: 0;
+}
+
+.account-sale-dialog [role="alert"],
+.account-sale-dialog [aria-invalid="true"] + p {
+  color: #ffc0ab;
+}
+
+.account-sale-dialog .market-dialog-actions {
+  justify-content: flex-end;
+}
+
+@media (max-width: 43rem) {
+  .account-arsenal .account-item {
+    grid-template-columns: 2.75rem minmax(0, 1fr);
+  }
+
+  .account-arsenal .account-sale-row,
+  .account-arsenal .inventory-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-arsenal .account-sale-row .market-price,
+  .account-arsenal .account-sale-row .market-time {
+    grid-area: auto;
+    text-align: start;
+  }
+
+  .account-arsenal .account-sale-row .market-price {
+    justify-items: start;
+  }
+
+  .account-arsenal .account-sale-row .market-price small {
+    display: inline;
+  }
+
+  .account-sale-dialog .market-dialog-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

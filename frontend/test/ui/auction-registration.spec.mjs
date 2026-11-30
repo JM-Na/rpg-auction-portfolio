@@ -62,6 +62,79 @@ async function login(page, user) {
   await expect(page).toHaveURL(inventory);
 }
 
+test('모바일 키보드 영역에 등록 폼이 들어오고 Escape로 원래 아이템 버튼에 돌아간다', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await stubInventory(page);
+  await page.goto(inventory);
+
+  const opener = page.getByRole('button', { name: '판매 등록', exact: true });
+  await opener.focus();
+  await opener.press('Enter');
+  const form = page.getByRole('dialog', { name: '판매 등록' });
+  await expect(form.getByLabel('시작가 (Gold)')).toBeFocused();
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+  // 레이아웃 자체는 유지한 채 모바일 키보드가 보이는 영역을 줄이는 경우를 재현한다.
+  await page.evaluate(() => {
+    Object.defineProperties(window.visualViewport, {
+      height: { value: 350 },
+      offsetTop: { value: 75 },
+    });
+    window.visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await expect.poll(async () => {
+    const bounds = await form.boundingBox();
+    return bounds !== null && bounds.x >= 0 && bounds.x + bounds.width <= 320
+      && bounds.y >= 75 && bounds.y + bounds.height <= 425;
+  }).toBe(true);
+
+  await page.keyboard.press('Tab');
+  await expect(form.getByLabel('경매 기간')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(register(form)).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(form.getByLabel('시작가 (Gold)')).toHaveAttribute('aria-invalid', 'true');
+  const close = form.getByRole('button', { name: '닫기', exact: true });
+  await close.scrollIntoViewIfNeeded();
+  await expect(close).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(form).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
+
+test('등록 복구창을 닫으면 회원 재확인 뒤 같은 복구 버튼으로 초점이 돌아온다', async ({ page }) => {
+  const checked = Promise.withResolvers();
+  let delayAccountCheck = false;
+  let posts = 0;
+  await page.route('**/me/items', route => list(route));
+  await page.route('**/auth/csrf', async route => {
+    if (delayAccountCheck) await checked.promise;
+    await token(route);
+  });
+  await page.route(saleRequests, route => {
+    posts += 1;
+    return route.abort('failed');
+  });
+  await page.goto(inventory);
+  const form = await openForm(page);
+  await fillForm(form);
+  await register(form).click();
+
+  const recovery = page.getByRole('button', { name: '등록 요청 복구', exact: true });
+  await recovery.focus();
+  await recovery.press('Enter');
+  await expect(page.getByRole('dialog', { name: '등록 요청 복구' })).toBeVisible();
+  try {
+    delayAccountCheck = true;
+    await page.keyboard.press('Escape');
+    await expect(recovery).toHaveCount(0);
+  } finally {
+    checked.resolve();
+  }
+  await expect(recovery).toBeFocused();
+  expect(posts).toBe(1);
+});
+
 test('탭에 돌아와 같은 회원이 확인되면 판매 등록 입력과 진행 중인 제출을 유지한다', async ({ page }) => {
   let revalidate;
   const finishSale = Promise.withResolvers();

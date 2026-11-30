@@ -114,7 +114,7 @@
 .auction-arsenal .market-message,
 .auction-arsenal .market-detail-facts,
 .auction-arsenal .auction-detail-overview,
-.auction-arsenal .auction-bid-dialog {
+.auction-arsenal .market-action-dialog {
   border-color: var(--line);
   border-radius: 0;
   background: var(--plate) var(--surface);
@@ -317,11 +317,11 @@
   padding-block-start: 1rem;
 }
 
-.auction-arsenal .auction-bid-dialog::backdrop {
+.auction-arsenal .market-action-dialog::backdrop {
   background: #090b0dda;
 }
 
-.auction-arsenal .auction-bid-dialog h2 {
+.auction-arsenal .market-action-dialog h2 {
   margin: 0 0 0.75rem;
   font-size: 1.75rem;
 }

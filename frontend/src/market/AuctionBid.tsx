@@ -4,6 +4,7 @@ import { AuctionItemArt } from './AuctionArsenal';
 import { goldFormat } from './auctionPresentation';
 import type { AuctionDetail } from './auctionQuery';
 import { fetchBidCsrf, fetchBidWallet, postBid } from './bidApi';
+import { trackDialogViewport } from './dialogViewport';
 import { myBidsPath } from './marketRoutes';
 import { clearPendingBid, hasPendingBid, maximumBid, readPendingBid, savePendingBid, type PendingBid } from './pendingBid';
 
@@ -38,20 +39,7 @@ function showDialog(dialog: HTMLDialogElement | null) {
     dialog.querySelector<HTMLElement>('[data-bid-initial-focus]')?.focus();
   }
 
-  const viewport = window.visualViewport;
-  if (!viewport) return;
-  const positionDialog = () => {
-    // 모바일 키보드가 레이아웃 크기를 유지해도 실제로 보이는 영역을 기준으로 한다.
-    dialog.style.setProperty('--bid-viewport-height', `${viewport.height}px`);
-    dialog.style.setProperty('--bid-viewport-center', `${viewport.offsetTop + viewport.height / 2}px`);
-  };
-  positionDialog();
-  viewport.addEventListener('resize', positionDialog);
-  viewport.addEventListener('scroll', positionDialog);
-  return () => {
-    viewport.removeEventListener('resize', positionDialog);
-    viewport.removeEventListener('scroll', positionDialog);
-  };
+  return trackDialogViewport(dialog);
 }
 
 function retryKey({ auctionId, memberId, requestId }: PendingBid) {

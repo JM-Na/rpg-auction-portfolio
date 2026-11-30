@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchCsrf } from '../auth/authApi';
+import { AuctionItemArt } from '../market/AuctionArsenal';
 import { readAuctionId } from '../market/marketRoutes';
 import { AuctionRegistrationDialog, type RegistrationSelection } from './AuctionRegistrationDialog';
 import { readPendingRegistrations, type PendingRegistration } from './pendingRegistration';
@@ -26,6 +27,7 @@ export function InventorySales({ items, memberId, hidden, onRefresh, onSessionEx
   const [now, setNow] = useState(Date.now);
   const [checking, setChecking] = useState(false);
   const recoveryCheck = useRef<AbortController | null>(null);
+  const recoveryFocus = useRef<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,6 +68,7 @@ export function InventorySales({ items, memberId, hidden, onRefresh, onSessionEx
   }
 
   function sessionChanged(expired: boolean) {
+    recoveryFocus.current = null;
     setSelection(null);
     setRecords([]);
     if (expired) onSessionExpired();
@@ -104,11 +107,20 @@ export function InventorySales({ items, memberId, hidden, onRefresh, onSessionEx
         </div>
       )}
       {records.length > 0 && (
-        <section className="market-message" aria-label="미확정 판매 등록">
+        <section className="market-message account-recovery" aria-labelledby="inventory-recovery-heading">
+          <h2 id="inventory-recovery-heading">미확정 판매 등록</h2>
+          <p>보낸 요청으로 등록 결과를 다시 확인할 수 있습니다.</p>
           {records.map(record => (
             <div className="inventory-recovery" key={record.request.requestId}>
               <span>아이템 #{record.request.itemId}</span>
-              <button type="button" disabled={checking || record.retryAt > now} onClick={() => void openRecovery(record)}>
+              <button type="button" disabled={checking || record.retryAt > now}
+                ref={button => {
+                  // 회원 확인 중에는 버튼이 사라진다. 같은 요청이 다시 표시될 때만 초점을 복원한다.
+                  if (!button || hidden || recoveryFocus.current !== record.request.requestId) return;
+                  recoveryFocus.current = null;
+                  if (!button.disabled && document.activeElement === document.body) button.focus();
+                }}
+                onClick={() => void openRecovery(record)}>
                 등록 요청 복구
               </button>
               {record.retryAt > now && <span>잠시 후 다시 시도할 수 있습니다.</span>}
@@ -123,15 +135,18 @@ export function InventorySales({ items, memberId, hidden, onRefresh, onSessionEx
               ? readAuctionId(holdingAuctionId) : null;
             return (
               <li className="market-row inventory-row" key={itemId}>
-                <div className="market-item">
-                  <h2>{itemName}</h2>
-                  <span className="market-phase" data-status={status}>
-                    {status === 'AUCTION_HELD' ? '경매 보관 중' : '판매 가능'}
-                  </span>
+                <div className="account-item">
+                  <AuctionItemArt itemName={itemName} />
+                  <div className="market-item">
+                    <h2>{itemName}</h2>
+                    <span className="market-phase" data-status={status}>
+                      {status === 'AUCTION_HELD' ? '경매 보관 중' : '판매 가능'}
+                    </span>
+                  </div>
                 </div>
                 {auctionId !== null && <a className="market-back" href={'/market/' + auctionId}>경매 상세</a>}
                 {status === 'AVAILABLE' && !records.some(record => record.request.itemId === itemId) && (
-                  <button type="button" disabled={checking} onClick={() => {
+                  <button className="market-primary" type="button" disabled={checking} onClick={() => {
                     setNotice('');
                     setSelection({ kind: 'new', itemId, itemName });
                   }}>판매 등록</button>
@@ -140,7 +155,12 @@ export function InventorySales({ items, memberId, hidden, onRefresh, onSessionEx
             );
           })}
         </ul>
-      ) : <p className="market-message" role="status">보유한 아이템이 없습니다.</p>}
+      ) : (
+        <div className="market-message">
+          <p role="status">보유한 아이템이 없습니다.</p>
+          <a className="market-back" href="/market">경매 목록 보기</a>
+        </div>
+      )}
       {selection && <AuctionRegistrationDialog selection={selection} memberId={memberId}
         visible={!hidden}
         onSessionChange={sessionChanged} onDeferred={message => {
@@ -150,7 +170,10 @@ export function InventorySales({ items, memberId, hidden, onRefresh, onSessionEx
         }} onClose={refresh => {
           setSelection(null);
           if (refresh) onRefresh();
-          else checkSavedRequests();
+          else {
+            recoveryFocus.current = selection.kind === 'recovery' ? selection.record.request.requestId : null;
+            checkSavedRequests();
+          }
         }} />}
     </div>
   );

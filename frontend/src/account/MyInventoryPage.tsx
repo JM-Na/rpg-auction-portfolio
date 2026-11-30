@@ -1,8 +1,10 @@
+import { AuctionHeading } from '../market/AuctionArsenal';
 import { inventoryPath, loginHref, mySalesPath, walletPath } from '../market/marketRoutes';
 import { fetchAccountPage } from './accountPageQuery';
 import { InventorySales, type InventoryItem } from './InventorySales';
 import { useAccountPage } from './useAccountPage';
 import '../market/market.css';
+import './account-arsenal.css';
 
 function fetchInventory(cursor: string | null, signal: AbortSignal, previousMember?: string) {
   return fetchAccountPage<InventoryItem>('/me/items', 'INVENTORY_QUERY_INVALID_REQUEST', cursor, signal, previousMember);
@@ -14,13 +16,8 @@ export function MyInventoryPage() {
   const visibleStatus = sessionCheck ?? view.status;
 
   return (
-    <main className="market">
-      <header className="market-heading">
-        <div className="market-heading-content">
-          <span className="market-brand">RPG 경매장</span>
-          <h1>내 인벤토리</h1>
-        </div>
-      </header>
+    <main className="market auction-arsenal account-arsenal">
+      <AuctionHeading title="내 인벤토리" />
       <div className="market-content">
         <nav className="market-links" aria-label="경매 메뉴">
           <a className="market-back" href="/market">경매 목록으로</a>

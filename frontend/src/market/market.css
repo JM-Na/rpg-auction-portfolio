@@ -233,8 +233,16 @@ body:has(.market) {
 }
 
 .market-action-dialog {
+  position: fixed;
+  inset-block-start: var(--dialog-viewport-center, 50dvh);
+  inset-block-end: auto;
+  box-sizing: border-box;
   width: min(calc(100% - 2rem), 30rem);
+  max-block-size: calc(var(--dialog-viewport-height, 100dvh) - 2rem);
+  margin-block: 0;
   padding: 1.25rem;
+  overflow-y: auto;
+  transform: translateY(-50%);
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--line);
@@ -250,17 +258,6 @@ body:has(.market) {
   align-items: center;
   flex-wrap: wrap;
   gap: 0.75rem;
-}
-
-.auction-bid-dialog {
-  position: fixed;
-  inset-block-start: var(--bid-viewport-center, 50dvh);
-  inset-block-end: auto;
-  margin-block: 0;
-  box-sizing: border-box;
-  max-block-size: calc(var(--bid-viewport-height, 100dvh) - 2rem);
-  overflow-y: auto;
-  transform: translateY(-50%);
 }
 
 .auction-bid-prices {

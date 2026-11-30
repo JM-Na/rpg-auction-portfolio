@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AuthRequestError, fetchCsrf, requireSuccess, type Csrf } from '../auth/authApi';
+import { trackDialogViewport } from '../market/dialogViewport';
 import { savePendingCancellation, type PendingCancellation } from './pendingCancellation';
 
 export type CancellationTarget = PendingCancellation & { label: string; recovering: boolean };
@@ -35,7 +36,9 @@ async function postCancellation(auctionId: string, csrf: Csrf, signal: AbortSign
 }
 
 function showDialog(dialog: HTMLDialogElement | null) {
-  if (dialog && !dialog.open) dialog.showModal();
+  if (!dialog) return;
+  if (!dialog.open) dialog.showModal();
+  return trackDialogViewport(dialog);
 }
 
 export function SaleCancellationDialog({ target, onCsrfRetryDelay, onFinish, onDismiss, onSessionChange }: Props) {
@@ -60,8 +63,11 @@ export function SaleCancellationDialog({ target, onCsrfRetryDelay, onFinish, onD
     return () => window.clearTimeout(timer);
   }, [deadline]);
 
-  function dismiss() {
-    if (pending.current === null) onDismiss(unconfirmed.current);
+  function dismiss(dialog: HTMLDialogElement | null) {
+    if (pending.current) return;
+    // 닫기 자체는 취소 요청을 전송하지 않고, 원래 버튼의 초점을 복원한다.
+    dialog?.close();
+    onDismiss(unconfirmed.current);
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -129,17 +135,21 @@ export function SaleCancellationDialog({ target, onCsrfRetryDelay, onFinish, onD
   }
 
   return (
-    <dialog className="market-action-dialog" aria-labelledby="sale-cancellation-heading" ref={showDialog}
-      onCancel={event => { event.preventDefault(); dismiss(); }}>
+    <dialog className="market-action-dialog account-sale-dialog" aria-labelledby="sale-cancellation-heading"
+      aria-describedby="sale-cancellation-description" ref={showDialog}
+      onCancel={event => { event.preventDefault(); dismiss(event.currentTarget); }}>
       <h2 id="sale-cancellation-heading">{recovering ? '판매 취소 결과 확인' : '판매 취소 확인'}</h2>
-      <p><strong>{label}</strong>{recovering ? '에 보낸 취소 요청을 다시 보낼까요?' : '의 판매 등록을 취소할까요?'}
+      <p id="sale-cancellation-description" className="account-sale-guidance">
+        <strong>{label}</strong>{recovering ? '에 보낸 취소 요청을 다시 보낼까요?' : '의 판매 등록을 취소할까요?'}
         {' '}취소가 완료되면 보관 중인 아이템은 인벤토리로 돌아갑니다.</p>
       <form onSubmit={submit}>
         {notice && <p role="alert">{notice}</p>}
         {deadline !== 0 && <p role="status">서버가 안내한 재시도 시간을 기다리는 중입니다.</p>}
         <div className="market-dialog-actions">
-          <button type="button" autoFocus disabled={busy} onClick={dismiss}>닫기</button>
-          <button type="submit" disabled={busy || deadline !== 0}>{busy ? '취소 중' : recovering ? '다시 확인' : '취소 확정'}</button>
+          <button type="button" autoFocus disabled={busy} onClick={event => dismiss(event.currentTarget.closest('dialog'))}>닫기</button>
+          <button className="market-primary" type="submit" disabled={busy || deadline !== 0}>
+            {busy ? '취소 중' : recovering ? '다시 확인' : '취소 확정'}
+          </button>
         </div>
       </form>
     </dialog>

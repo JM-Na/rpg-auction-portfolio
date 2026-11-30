@@ -34,6 +34,7 @@ function confirm(dialog) {
 }
 
 test('입찰 전 경매를 확인한 뒤 한 번만 취소하고 목록과 인벤토리에서 결과를 확인한다', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   let cancelled = false;
   let calls = 0;
   let finish;
@@ -56,23 +57,34 @@ test('입찰 전 경매를 확인한 뒤 한 번만 취소하고 목록과 인�
     items: [{ itemId: '3', itemName: waiting.itemName, status: 'AVAILABLE', holdingAuctionId: null }] } }));
 
   await page.goto(salesPath);
-  await expect(page.getByRole('button', { name: '판매 취소' })).toHaveCount(1);
-  const dialog = await openCancellation(page);
+  await expect(page.getByText('성채 병기고', { exact: true })).toBeVisible();
+  const opener = page.getByRole('button', { name: '판매 취소' });
+  await expect(opener).toHaveCount(1);
+  await opener.focus();
+  await opener.press('Space');
+  const dialog = page.getByRole('dialog', { name: '판매 취소 확인' });
   await expect(dialog.getByText(waiting.itemName)).toBeVisible();
-  await dialog.getByRole('button', { name: '닫기' }).click();
+  await expect(dialog.getByRole('button', { name: '닫기' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
   expect(calls).toBe(0);
+
+  await page.setViewportSize({ width: 320, height: 350 });
   await openCancellation(page);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await confirm(dialog).click();
   await expect(dialog.getByRole('button', { name: '취소 중' })).toBeDisabled();
   await expect(dialog.getByRole('button', { name: '닫기' })).toBeDisabled();
   await expect.poll(() => calls).toBe(1);
   expect(JSON.parse(await storedCancellation(page))).toEqual({ memberId: '10', auctionId, retryAt: 0 });
   finish();
-  await expect(page.getByText('판매 경매를 취소했습니다.')).toBeVisible();
+  const result = page.getByText('판매 경매를 취소했습니다.');
+  await expect(result).toBeFocused();
   await expect(page.getByRole('list', { name: '판매 경매' }).getByText('취소', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '판매 취소' })).toHaveCount(0);
   expect(await storedCancellation(page)).toBeNull();
-  await page.getByRole('link', { name: '내 인벤토리' }).click();
+  await page.getByRole('link', { name: '반환 아이템 확인' }).click();
   await expect(page.getByRole('button', { name: '판매 등록' })).toBeVisible();
 });
 
@@ -191,8 +203,13 @@ test('첫 취소 제출의 CSRF 발급이 지연되면 확인창을 다시 열�
 
 test('취소 응답을 잃고 확인창을 닫아도 대기 목록에서 빠진 경매의 취소 결과를 확인한다', async ({ page }) => {
   let calls = 0;
+  let delayReload = false;
+  const reloaded = Promise.withResolvers();
   await page.route('**/auth/csrf', route => sendSession(route));
-  await page.route(salesApi, route => sendSales(route, calls === 0 ? [waiting] : []));
+  await page.route(salesApi, async route => {
+    if (delayReload) await reloaded.promise;
+    await sendSales(route, calls === 0 ? [waiting] : []);
+  });
   await page.route(cancelPath, route => {
     calls += 1;
     return calls === 1 ? route.abort('failed') : route.fulfill({ json: { auctionId, status: 'CANCELLED', cancelledAt } });
@@ -206,8 +223,20 @@ test('취소 응답을 잃고 확인창을 닫아도 대기 목록에서 빠진 
   await expect(page.getByRole('button', { name: '판매 취소', exact: true })).toHaveCount(0);
 
   const recover = page.getByRole('button', { name: `경매 #${auctionId} 취소 결과 다시 확인` });
-  await recover.click();
+  await recover.focus();
+  await recover.press('Enter');
   const recoveryDialog = page.getByRole('dialog', { name: '판매 취소 결과 확인' });
+  await expect(recoveryDialog).toBeVisible();
+  try {
+    delayReload = true;
+    await page.keyboard.press('Escape');
+    await expect(recover).toHaveCount(0);
+  } finally {
+    reloaded.resolve();
+  }
+  await expect(recover).toBeFocused();
+  expect(calls).toBe(1);
+  await recover.press('Enter');
   await recoveryDialog.getByRole('button', { name: '다시 확인' }).click();
   await expect(page.getByText('판매 경매를 취소했습니다.')).toBeVisible();
   await expect(recover).toHaveCount(0);
