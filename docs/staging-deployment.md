@@ -262,7 +262,7 @@ recovery() {
 | 잘못된 대상·동시 실행 | 기존 컨테이너·볼륨·네트워크, 사용 중인 포트, 원격 Docker 연결을 거절한다. 같은 프로젝트로 겹쳐 실행하면 잠금을 획득한 실행만 진행하고 다른 실행은 기존 리소스에 쓰지 않는다. |
 | 복원·검증 실패 | 복원 SQL 오류 후 부분 적용된 테이블·데이터가 없음을 확인한다. 체크섬은 맞지만 다른 대사 보고서를 넣은 경우 대사 단계에서, 확인한 릴리스와 맞지 않는 Flyway 이력 또는 HTTPS 연결 실패는 해당 단계에서 중단한다. |
 
-결과에 백업 식별자와 전후 체크섬, 릴리스 SHA, PostgreSQL 버전·이미지 digest, Linux 환경, 프로젝트·볼륨과 HTTPS 주소, 단계별 결과와 실패 시 종료 상태를 기록한다. 인증 비밀과 세션 토큰은 결과에 담지 않는다. 정상·실패 시나리오의 CI 반복 실행은 [#134](https://github.com/JM-Na/rpg-auction/issues/134)에서 이어간다.
+결과에 백업 식별자와 전후 체크섬, 릴리스 SHA, PostgreSQL 버전·이미지 digest, Linux 환경, 프로젝트·볼륨과 HTTPS 주소, 단계별 결과와 실패 시 종료 상태를 기록한다. 인증 비밀과 세션 토큰은 결과에 담지 않는다. 정상·실패 시나리오의 CI 반복 실행은 [백업 복원 회귀 CI](#백업-복원-회귀-ci)에서 다룬다.
 
 ### 원본 DB 중단 복구 검증 기록
 
@@ -277,6 +277,57 @@ recovery() {
 - 새 DB의 대사 결과가 백업 보고서와 같았고, Spring 시작 시 Flyway V1~V7의 적용 이력과 체크섬을 검증했다. 새 마이그레이션은 적용되지 않았다.
 - 검증용 CA를 신뢰한 Linux Chromium 158에서 기존 계정 세 개로 재로그인했다. 미인증 `401`, 새 CSRF 세션과 쿠키 속성, 낙찰가 500 Gold, 본인 판매·입찰 기록 및 비소유자의 입찰 상세 `404`를 확인했다. 판매자·낙찰자·보관 아이템 판매자의 가용·예약·총 Gold는 각각 `1,100·400·1,500`, `500·0·500`, `1,000·0·1,000`이었다.
 - 정산된 아이템은 같은 ID로 낙찰자에게 속했고, 미정산 아이템은 원래 판매자에게 `AUCTION_HELD` 상태로 남았다. HTTPS 확인 후에도 DB 소유자와 대사 결과는 백업과 일치했다. 검증용 컨테이너·네트워크를 종료하고 볼륨을 보존했다.
+
+## 백업 복원 회귀 CI
+
+[#134](https://github.com/JM-Na/rpg-auction/issues/134)는 완료 백업 생성부터 원본 DB 중단 상태의 복원과 대사까지 PostgreSQL 17로 반복 검증한다. 백업 형식과 `backup`, `restore-offline`, `reconcile` 명령을 재사용한다. 복구 후 HTTPS 재로그인과 거래 화면 확인은 [#133 리허설](#원본-db-중단-복구-검증-기록)과 [#137 통합 QA](https://github.com/JM-Na/rpg-auction/issues/137)에서 확인한다.
+
+### 원본과 복구 환경
+
+1. **준비 작업.** 첫 `ubuntu-24.04` 러너에서 현재 커밋의 Spring JAR를 빌드한다. 실행마다 고유한 테스트용 스테이징 Compose에 Flyway를 적용하고, 정산 스케줄을 끈 상태에서 판매자·입찰자의 지갑, 최고 입찰과 예약 Gold가 있는 `OPEN` 경매, 낙찰이 끝난 `CLOSED` 경매를 SQL 시드로 만든다. `backup`으로 정상 묶음을 만들고, 시드에 명시한 ID·금액·소유권과 Flyway 이력을 기대값으로 기록한다. 실패 입력은 정상 묶음의 별도 복사본과 테스트 DB에서 만든다. 준비를 끝내면 원본 프로젝트의 컨테이너와 네트워크를 종료한다.
+2. **복구 작업.** 두 번째 `ubuntu-24.04` 러너에서 같은 커밋을 체크아웃하고 합성 백업, 기대값·체크섬을 담은 실행 정보, 같은 실행에서 빌드한 JAR와 검증용 `web/index.html`을 받는다. 두 작업은 [별도로 프로비저닝되는 GitHub 호스팅 러너](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job#choosing-github-hosted-runners)를 사용한다. 복구 엔진의 ID가 준비 엔진과 다르고 원본 프로젝트의 DB 컨테이너·네트워크·볼륨이 없는지 확인한다. 스테이징에 고정된 PostgreSQL 이미지 digest, 로컬 Linux Docker 소켓, 사례별 새 `rpg-auction-recovery-...` 프로젝트와 DB 볼륨을 사용한다. 각 작업은 테스트용 `db.env`와 임시 TLS 파일을 생성한다.
+
+서버와 테스트용 PostgreSQL을 시작하기 전에 Docker 컨텍스트, 프로젝트·볼륨·네트워크 충돌, 복구용 루프백 포트를 검사한다. 테스트 DB는 Compose 내부 네트워크에 두고 호스트에 게시하지 않는다. 정상 백업의 세 파일은 복구 검증 전후 SHA-256이 같아야 한다.
+
+### 사례별 판정
+
+| 사례 | 입력 | 통과 기준 |
+| --- | --- | --- |
+| 정상 복원 | `backup`으로 만든 완료 백업 | `restore-offline` 종료 코드 `0`. 대상 DB의 실제 마운트가 새 프로젝트의 볼륨이다. 대사 결과는 백업 보고서와 같고, 별도 SQL 조회에서 시드의 회원별 가용·예약 Gold, `OPEN` 경매의 보관 아이템과 최고 입찰, `CLOSED` 경매의 거래 기록과 같은 아이템 ID의 낙찰자 소유권, Flyway 이력이 기대값과 일치한다. |
+| 체크섬 불일치 | 완료 백업 복사본의 아카이브 바이트를 바꾸고 원래 `SHA256SUMS`를 유지 | 체크섬 검사에서 0이 아닌 코드로 중단한다. 대상 DB 컨테이너·네트워크·볼륨이 생기지 않는다. |
+| 읽기 중 아카이브 손상 | 별도 복사본의 덤프를 잘라 목차는 읽히고 본문 전체 읽기는 실패하도록 만든 뒤 체크섬 재계산 | 체크섬·목차 검사를 통과한 입력임을 먼저 확인한다. `restore-offline`은 전체 읽기에서 0이 아닌 코드로 중단하고 볼륨 생성으로 넘어가지 않는다. |
+| Gold 대사 불일치 | 정상 덤프를 복원한 테스트 DB 복제본에서 `gold_supply.outstanding_gold`만 어긋나게 변경한 뒤 만든 읽을 수 있는 새 덤프 | 새 볼륨에 덤프를 적용한 뒤 대사 SQL에서 0이 아닌 코드로 중단한다. 생성된 보고서의 `mismatches.gold_supply`는 `true`이고 다른 항목은 정상이다. |
+| 보관 아이템 대사 불일치 | 다른 테스트 DB 복제본에서 `OPEN` 경매의 아이템 소유자만 다른 유효 회원으로 바꾼 뒤 만든 읽을 수 있는 새 덤프 | 새 볼륨에 덤프를 적용한 뒤 대사 SQL에서 0이 아닌 코드로 중단한다. `mismatches.item_owners`는 `1`이고 다른 항목은 정상이다. |
+| 백업 보고서와 복원 DB 불일치 | 정상 덤프와 JSON 형식은 맞지만 기대값과 다른 대사 보고서를 묶고 체크섬 재계산 | 복원 DB 자체의 불변식은 모두 통과하고, 백업 보고서와 생성한 보고서를 비교하는 단계에서 0이 아닌 코드로 중단한다. |
+
+Gold·아이템 불일치 입력은 테스트 DB 복제본에서 `pg_dump --format=custom`으로 만든다. 기존 `backup`은 해당 불일치를 먼저 거절하므로, 새 덤프를 정상 보고서 복사본과 묶고 체크섬을 다시 만든다. 이렇게 하면 검사가 아카이브 검증을 지나 DB 대사까지 도달한다. 사례마다 별도 작업 디렉터리와 프로젝트를 사용한다. [백업·복원 명령](../scripts/staging-db-backup.sh) · [Gold·아이템 대사 SQL](../scripts/staging-db-reconcile.sql)
+
+손상 사례에서는 실행 전후 Docker 볼륨 목록과 실행 구간의 볼륨 `create` 이벤트를 함께 확인한다. 이벤트까지 확인해야 잠시 생겼다가 제거된 볼륨도 감지할 수 있다. 대사 실패 사례에서는 생성된 대사 보고서와 단계별 오류를 확인한다. 해당 프로젝트의 DB 볼륨은 보존하고, 컨테이너·네트워크의 정리와 앱 기동 이력이 없는지도 확인한다. 실패 사례는 예상 단계·증거·종료 코드가 모두 일치할 때 통과한다. 예상과 다른 거절, 뜻밖의 성공, 테스트 준비 실패는 CI 실패로 처리한다.
+
+### CI 실행 조건과 결과 보관
+
+- 전용 워크플로 `Staging DB Recovery`를 `main` 대상 `pull_request`와 `main`의 `push`에 실행한다. 수동 재현용 `workflow_dispatch`도 제공한다. 경로 필터는 백업·대사·검증 스크립트와 `scripts/test-fixtures/staging-db-recovery/**`, `deploy/staging/**`, Flyway 마이그레이션, `application.properties`, Gradle 설정·Wrapper, `.gitattributes`와 워크플로 자체를 포함한다. [실행 설정](../.github/workflows/staging-db-recovery.yml)
+- 각 작업에 시간 제한을 두고 단계마다 실행 SHA, PostgreSQL 이미지 digest, Compose 프로젝트·볼륨, 사례별 판정과 종료 코드를 요약한다. 정리 시 이번 실행이 시작한 프로젝트의 컨테이너·네트워크만 종료하고 DB 볼륨은 보존한다. CI 작업이 끝나면 테스트 볼륨은 임시 러너와 함께 폐기된다.
+- 같은 실행에서 작업 간에 전달하는 합성 백업·JAR·기대값·검증용 HTML은 1일, 실패 진단 로그는 7일 보관한다. 진단 파일에는 사례별 결과, Docker 이벤트와 필요한 오류 로그를 담는다. 테스트용 DB 환경 파일, TLS 키, Compose 설정 원문은 업로드 대상에서 제외한다. 입력 아티팩트가 만료되면 준비부터 다시 실행한다. [GitHub Actions 아티팩트](https://docs.github.com/en/actions/tutorials/store-and-share-data)
+- 첫 PR에서 회귀 경로 변경 시 전용 워크플로가 실행되고 모든 사례가 통과하는지 확인한다. 문서만 변경한 경우는 경로 필터로 건너뛰는지 대조하고, 병합 뒤 `main` 실행 결과까지 기록한다.
+
+### 로컬 재현
+
+소스 준비용과 복구용으로 각각 독립된 로컬 Docker 엔진이 있는 Linux VM 또는 WSL2 환경을 사용한다. 두 환경에서 같은 커밋을 체크아웃하고 Bash, Docker Compose v2, `jq`, Python 3, `iproute2`의 `ss`, OpenSSL을 준비한다. 준비 환경에는 Java 21도 필요하다. 복구 환경에서는 `DOCKER_HOST`, `DOCKER_CONTEXT`를 비우고 현재 컨텍스트가 해당 환경의 로컬 Unix 소켓을 바라보게 한다.
+
+첫 환경에서는 실행마다 새 입력 디렉터리를 지정한다. 준비 명령이 끝나면 입력 디렉터리 전체를 두 번째 환경으로 복사하고, 그 경로를 복구 명령에 전달한다. 두 명령은 CI와 동일한 [검증 스크립트](../scripts/verify-staging-db-recovery.sh)를 실행한다.
+
+```bash
+# 준비용 Linux
+env -u DOCKER_HOST -u DOCKER_CONTEXT \
+  bash scripts/verify-staging-db-recovery.sh prepare "$PWD/build/staging-db-recovery/input"
+
+# 복구용 Linux
+env -u DOCKER_HOST -u DOCKER_CONTEXT \
+  bash scripts/verify-staging-db-recovery.sh verify "$PWD/build/staging-db-recovery/input"
+```
+
+각 실행은 출력한 프로젝트 이름과 기본 `build/staging-db-recovery/logs/` 아래의 로그 경로로 식별한다. `result.log`에서 사례별 종료 코드·통과 여부와 보존한 검증 볼륨을 확인한다. 실패한 사례의 `restore.log`, `volume-create.jsonl`, `reconcile.json`은 해당 사례의 디렉터리에 생성 단계까지 남는다. 볼륨 이벤트는 각 사례의 실행 구간을 기준으로 수집한다.
 
 ## PostgreSQL 클라이언트 의존성 확인
 

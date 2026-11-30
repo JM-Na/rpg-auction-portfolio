@@ -2,3 +2,5 @@ gradlew text eol=lf
 gradlew.bat text eol=crlf
 scripts/staging-db-backup.sh text eol=lf
 scripts/staging-db-reconcile.sql text eol=lf
+scripts/verify-staging-db-recovery.sh text eol=lf
+scripts/test-fixtures/staging-db-recovery/*.sql text eol=lf
