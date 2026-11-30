@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      # 복원 직후에는 백업 시점의 예약 Gold와 아이템 소유권을 대조한다.
+      AUCTION_SETTLEMENT_SCHEDULING_ENABLED: 'false'

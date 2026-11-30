@@ -189,6 +189,95 @@ Spring 시작 로그에서 Flyway 검증 결과와 복원된 스키마 버전을
 - 다른 대사 보고서를 가진 복사본의 복원은 실패하고 대상 서비스가 종료됐다. 테스트 복원본에 Gold 합계·예약·보관 소유권 불일치를 만든 뒤 각각 보고되는 것을 확인했다. 최초 원본의 대사 결과와 완료 백업의 SHA-256은 검증 전후 동일했다.
 - 서로 다른 경로의 `db.env`를 사용해 같은 Docker 엔진에서 복원을 겹쳐 실행했다. 첫 실행만 대상 DB를 만들었고, 다른 실행의 실패는 첫 복원에 영향을 주지 않았다. 대사 실패 후에도 대상 서비스와 잠금은 정리됐고 검증용 볼륨은 보존됐다.
 
+## 원본 DB 중단 복구
+
+[이슈 #133](https://github.com/JM-Na/rpg-auction/issues/133)의 복구 절차다. 별도 Linux 호스트나 VM에서 `restore-offline <새 복구 프로젝트> <완료 백업>`으로 백업 시점의 스냅샷을 새 PostgreSQL 볼륨에 복구한다. DB 대사를 통과하면 같은 프로젝트 설정으로 Spring과 Nginx를 기동해 기존 계정과 거래·자산 조회를 확인한다.
+
+### 복구에 필요한 입력
+
+- 서비스 중단 전에 별도 저장소에 보관한 완료 `backup-*` 디렉터리와 `archive.dump`, `gold-and-items.json`, `SHA256SUMS`를 사용한다. 세 파일을 비어 있지 않은 일반 파일로 준비하고 읽기 전용 경로에서 제공한다. 기존 백업 형식을 사용하고, 백업과 릴리스의 대응 정보는 별도 복구 기록에 보관한다.
+- 백업 시점에 실행 중이던 전체 릴리스 SHA, 같은 빌드의 `app.jar`와 `web/` 전체, 해당 릴리스의 Compose·Nginx 설정, PostgreSQL 이미지 digest를 확보한다. JAR와 정적 파일의 빌드 SHA가 백업 당시 릴리스와 일치하는지 배포 기록으로 확인한다. 복사 후에도 Nginx가 정적 파일을 읽을 수 있도록 `web/`의 디렉터리는 `755`, 파일은 `644`로 준비한다. 이번 범위에서는 PostgreSQL 17과 백업 당시 앱 릴리스를 사용한다. PostgreSQL 메이저 버전 변경은 별도 검토 대상으로 두고, 앱 릴리스 전환 후 스키마 호환은 [#135](https://github.com/JM-Na/rpg-auction/issues/135)에서 검증한다.
+- 원본과 분리된 Linux Docker 엔진, Bash·GNU coreutils·`jq`·Python 3, 신규 `rpg-auction-recovery-<실행 ID>` 프로젝트명, 빈 루프백 HTTPS 포트, 복구 전용 `db.env`와 브라우저가 신뢰하는 TLS 자료를 준비한다. DB 이름과 복원에 필요한 역할은 `rpg_auction_staging`을 사용하고 비밀번호는 복구용으로 새로 지정한다. `pg_dump`는 한 DB를 덤프하므로 DB 외부의 역할은 복구 환경에서 준비한다. [PostgreSQL 17 pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html)
+- 직전 HTTPS 연결의 `TIME_WAIT`가 남은 포트를 재사용할 때는 커널과 iproute2의 `ss -B`로 리슨 전 바인딩을 조회할 수 있어야 한다. `127.0.0.1`과 겹치는 주소를 검사하며, IPv6 전용 소켓은 IPv4 검사에서 제외한다. 이 조회를 사용할 수 없으면 바로 바인딩할 수 있는 포트를 지정한다. [iproute2 ss 매뉴얼](https://github.com/iproute2/iproute2/blob/main/man/man8/ss.8)
+- 리허설용 기준 거래는 테스트 계정으로 만든다. 이미 정산된 거래 한 건과 예약 Gold·보관 아이템이 남은 `OPEN` 경매 한 건을 준비한다. 거래·자산 쓰기를 멈춘 상태에서 기준 ID·금액·시각·소유자와 Flyway 버전·체크섬을 기록하고 백업을 생성한다. 백업과 함께 이 기록을 옮긴 뒤 복구 엔진에서 원본 DB와 연결할 수 없는 상태로 실행한다.
+
+### 실행 순서와 중단 조건
+
+1. **대상을 확인한다.** Linux의 로컬 Unix 소켓 Docker 컨텍스트를 지정하고 모든 Docker 호출에 동일하게 사용한다. 원격 엔진을 가리키는 환경 설정, 원본 네트워크·볼륨 마운트, 기존 프로젝트 리소스나 사용 중인 HTTPS 포트가 발견되면 중단한다. 렌더링한 Compose에서 R2DBC와 Flyway의 목적지가 모두 복구 프로젝트의 `db`인지, DB와 Spring 포트는 내부에 있고 Nginx의 HTTPS만 루프백에 게시되는지 확인한다. Compose 프로젝트명은 명시적으로 `-p`에 전달한다. [Compose 프로젝트 이름](https://docs.docker.com/compose/how-tos/project-name/)
+2. **볼륨을 만들기 전에 백업을 검증한다.** `.partial.*`, 누락·빈 파일, SHA-256 불일치, 잘못된 보고서 형식이나 호환되지 않는 PostgreSQL 버전은 즉시 실패로 처리한다. 같은 고정 이미지의 `pg_restore`를 `--network none`과 데이터 디렉터리 `tmpfs`로 실행한다. 목차에서 덤프된 서버·클라이언트 버전을 확인하고, DB 연결 없이 `pg_restore --exit-on-error --file=/dev/null`로 아카이브 끝까지 읽는다. 검사와 복원에 같은 임시 복사본을 사용한다. [PostgreSQL 17 pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)
+3. **새 대상에 한 트랜잭션으로 복원한다.** Docker 엔진의 고유한 이름으로 프로젝트 잠금을 확보하고 리소스 충돌을 다시 확인한다. 루프백 HTTPS 포트는 실제로 바인딩해 검사하며 DB 생성 직전에 같은 검사를 한 번 더 실행한다. DB 컨테이너를 생성한 뒤 기동 전 이미지와 마운트가 지정한 이미지 digest 및 `<프로젝트>_staging-db`와 일치하는지 확인한다. DB 준비와 `public` 스키마가 비었음을 확인한 뒤 아카이브를 스트리밍해 `pg_restore --exit-on-error --single-transaction`으로 적용한다. [대상과 잠금 검사](../scripts/staging-db-backup.sh#L160) · [PostgreSQL 17 pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)
+4. **앱을 기동하기 전에 대사한다.** 기존 읽기 전용 대사 SQL로 전체 Gold, 회원별 가용·예약 Gold, `OPEN` 경매의 아이템 소유자와 최고 입찰을 확인한다. 불변식이 통과하고 생성한 보고서가 `gold-and-items.json`과 일치해야 Spring 기동으로 넘어간다. 이미 마감됐어도 정산 전 상태라면 예약과 보관을 포함한다. [대사 SQL](../scripts/staging-db-reconcile.sql) · [입찰·정산 불변식](bidding-requirements.md)
+5. **격리된 HTTPS에서 확인한다.** 복구 설정에서만 `auction.settlement.scheduling.enabled=false`를 적용하고 Spring을 먼저 기동한다. Flyway의 성공 이력, 적용 버전·체크섬이 기준과 일치하고 새 마이그레이션이 적용되지 않았음을 확인한 뒤 Nginx를 기동한다. 신뢰하는 인증서로 실제 HTTPS를 열고 아래 브라우저 검증을 진행한다. 기준 대사를 끝낼 때까지 거래 쓰기와 정산을 멈춰 백업 시점의 잔액·소유권을 유지한다. [정산 스케줄러](../src/main/java/com/example/rpgauction/auction/AuctionSettlementScheduler.java#L13) · [기존 HTTPS 리허설](../frontend/test/smoke/staging-release.mjs)
+
+입력·격리 검사에 실패하면 대상 DB를 만들기 전에 0이 아닌 코드로 종료한다. 복원 SQL 오류는 단일 트랜잭션에서 롤백한다. 대사·Flyway·HTTPS 검증이 실패하면 해당 시도에서 기동한 복구 서비스만 종료하고 백업, 진단 자료, 새 볼륨을 보존한다. 진단이 끝난 뒤 재시도할 때는 새 프로젝트와 빈 볼륨을 사용한다. 프로세스 중단을 재현한 시험에서도 기존 대상 리소스와 원본 백업을 건드리지 않았는지 확인한다.
+
+### 실행 명령
+
+복구 작업 트리의 루트에서 실행한다. `backup`, `flyway_expected`, `recovery_ca`에 별도로 확보한 완료 백업, Flyway 기준 파일, TLS 신뢰 인증서의 절대 경로를 준비한다. Flyway 기준 파일에는 아래 질의의 결과를 백업 시점에 한 줄씩 저장한다. 기존 배포와 같은 형식의 `RPG_STAGING_DB_ENV_FILE`, `RPG_STAGING_RELEASE_DIR`, `RPG_STAGING_TLS_DIR`을 복구용 절대 경로로 지정하고 빈 포트를 `RPG_STAGING_HTTPS_PORT`에 설정한다.
+
+```bash
+unset DOCKER_HOST DOCKER_CONTEXT
+recovery_context=$(docker context show)
+recovery_project="rpg-auction-recovery-$(date -u +%Y%m%d%H%M%S)-$$"
+
+recovery() {
+  docker --context "$recovery_context" compose --env-file "$RPG_STAGING_DB_ENV_FILE" \
+    -f deploy/staging/compose.yaml -f deploy/staging/compose.recovery.yaml -p "$recovery_project" "$@"
+}
+
+(
+  set -euo pipefail
+  export RPG_STAGING_DB_ENV_FILE RPG_STAGING_RELEASE_DIR RPG_STAGING_TLS_DIR RPG_STAGING_HTTPS_PORT
+  bash scripts/staging-db-backup.sh restore-offline "$recovery_project" "$backup"
+  trap 'if [ "$?" -ne 0 ]; then recovery down --timeout 10; fi' EXIT
+  recovery up -d --wait --wait-timeout 60 --no-deps app
+  recovery exec -T db psql -XAtq -v ON_ERROR_STOP=1 -U rpg_auction_staging -d rpg_auction_staging \
+    -c "SELECT version || ':' || checksum FROM flyway_schema_history WHERE success ORDER BY installed_rank" \
+    | cmp -s -- "$flyway_expected" -
+  recovery up -d --wait --wait-timeout 45 --no-deps web
+  curl --noproxy localhost --fail --cacert "$recovery_ca" \
+    "https://localhost:$RPG_STAGING_HTTPS_PORT/auctions?limit=1"
+)
+```
+
+브라우저 검증을 마쳤거나 실패하면 `recovery down --timeout 10`으로 해당 프로젝트 서비스를 종료한다. 필요하면 종료 전에 `recovery logs --no-color app`과 대사 보고서 경로를 기록한다.
+
+### HTTPS 재로그인과 데이터 검증
+
+| 항목 | 통과 기준 |
+| --- | --- |
+| 세션과 HTTPS | 새 브라우저 컨텍스트 두 개에서 인증서가 신뢰되는 같은 HTTPS 출처를 연다. 로그인 전 보호 API는 `401 AUTH_REQUIRED`를 반환한다. 판매자와 낙찰자가 백업에 있던 계정으로 각각 로그인하고 새 CSRF 토큰을 받는다. `/auth/csrf`의 `memberId`, 본인 조회의 `memberId`, `Secure`·`HttpOnly`·`SameSite=Lax` 쿠키를 확인한다. |
+| 거래 기록 | 판매자의 `/me/auctions?phase=SOLD`와 공개 상세에서 동일한 경매 ID·낙찰가·확정 시각을 확인한다. 낙찰자의 `/me/bids`와 입찰 상세에서 같은 입찰 ID·경매 ID·입찰 금액·승인 시각을 확인한다. 양쪽 목록을 각자의 세션으로 조회해 상대의 본인 전용 기록이 섞이지 않는지 확인한다. |
+| Gold | 두 계정의 `/me/wallet`에서 가용·예약·총 Gold가 각 계정의 기준값과 일치한다. 총 Gold는 가용과 예약의 합이고, 전체 Gold·회원별 예약 대사는 백업 보고서와 일치한다. 대조 시점에 마감된 `OPEN` 경매의 예약도 유지한다. |
+| 아이템 소유권 | `/me/items`와 DB를 대조한다. 정산된 아이템은 같은 ID로 낙찰자 인벤토리에 한 건만 있고 `AVAILABLE`이며 판매자 목록에 없다. 미정산 아이템은 같은 ID와 `holdingAuctionId`로 판매자의 인벤토리에 `AUCTION_HELD` 상태로 남는다. |
+
+브라우저의 `/account/auctions`, `/account/bids`, `/account/wallet`, `/account/inventory`에서도 같은 결과가 표시되는지 확인한다. 비교에는 거래·회원·아이템의 문자열 ID, 저장된 값과 확정 시각을 사용한다. [인증 계약](member-auth-design.md#서버-세션과-principal) · [판매 목록](my-auctions-query-api.md) · [입찰 목록](my-bids-query-api.md) · [입찰 상세](bid-detail-query-api.md) · [지갑](wallet-query-api.md) · [인벤토리](inventory-query-api.md)
+
+### 리허설 완료 기준
+
+| 시나리오 | 기대 결과 |
+| --- | --- |
+| 정상 백업과 원본 DB 연결 불가 | 독립 Linux에서 새 볼륨을 사용해 복원·대사·Flyway·HTTPS 재로그인과 거래·자산 대조가 모두 통과한다. |
+| 불완전·손상된 백업 | `.partial.*`, 누락 파일과 체크섬 불일치가 DB 생성 전에 실패한다. 체크섬을 다시 계산하고 목차는 읽을 수 있는 잘린 아카이브도 전체 읽기에서 실패한다. 손상 시험은 별도 복사본에서 실행한다. |
+| 잘못된 대상·동시 실행 | 기존 컨테이너·볼륨·네트워크, 사용 중인 포트, 원격 Docker 연결을 거절한다. 같은 프로젝트로 겹쳐 실행하면 잠금을 획득한 실행만 진행하고 다른 실행은 기존 리소스에 쓰지 않는다. |
+| 복원·검증 실패 | 복원 SQL 오류 후 부분 적용된 테이블·데이터가 없음을 확인한다. 체크섬은 맞지만 다른 대사 보고서를 넣은 경우 대사 단계에서, 확인한 릴리스와 맞지 않는 Flyway 이력 또는 HTTPS 연결 실패는 해당 단계에서 중단한다. |
+
+결과에 백업 식별자와 전후 체크섬, 릴리스 SHA, PostgreSQL 버전·이미지 digest, Linux 환경, 프로젝트·볼륨과 HTTPS 주소, 단계별 결과와 실패 시 종료 상태를 기록한다. 인증 비밀과 세션 토큰은 결과에 담지 않는다. 정상·실패 시나리오의 CI 반복 실행은 [#134](https://github.com/JM-Na/rpg-auction/issues/134)에서 이어간다.
+
+### 원본 DB 중단 복구 검증 기록
+
+2026-11-30 KST에 릴리스 `883f4b5fce439af8f0fd2e8c87d9613219b0b035`의 Spring JAR와 정적 파일로 리허설했다. Docker Desktop에서 기준 거래와 완료 백업을 만든 뒤 원본 프로젝트를 종료했다. Docker Engine 29.10.1을 실행한 별도 WSL2 Linux 엔진에 원본 볼륨이 없음을 확인하고 `rpg-auction-recovery-rpg-133-run-nbm1tj_staging-db`에 복원했다. PostgreSQL 17 이미지는 [스테이징 Compose에 고정한 digest](../deploy/staging/compose.yaml)를 사용했다.
+
+- 체크섬 불일치, 목차를 읽을 수 있고 체크섬도 다시 계산한 잘린 아카이브, `.partial.*` 경로가 모두 실패했다. 각 실패 전후 Docker 볼륨 목록과 완료 백업 세 파일의 SHA-256이 일치했다.
+- 원격 Docker 접속 설정, 사용 중인 루프백 포트, 같은 이름의 기존 DB 볼륨에서도 중단됐으며 새 볼륨은 생기지 않았다. 별도의 테스트 DB를 원본으로 삼은 기존 `restore`도 복원과 대사를 통과했다.
+- 최종 리뷰 후 링크로 구성한 백업을 별도로 시험했다. `restore-offline`은 볼륨 생성 전에 거절했고 기존 `restore`는 같은 링크를 따라 복원·대사를 통과했다. 정상 오프라인 복원과 손상 백업 차단도 다시 확인했다.
+- Work 리뷰에 따라 루프백 포트를 바인딩한 채 리슨하지 않는 소켓으로 시험했다. 이전 검사는 이 포트를 지나쳐 복구 볼륨을 생성했다. 바인딩 검사로 바꾼 뒤에는 같은 조건에서 중단됐고 Docker 볼륨 목록은 그대로였다.
+- 종료된 연결의 `TIME_WAIT`만 남긴 포트에서는 재사용 검사를 통과해 새 볼륨에 복원했다. 같은 `TIME_WAIT`에 리슨 전 소켓을 추가해 바인딩한 경우와 리슨 전 소켓만 있는 경우는 모두 볼륨 생성 전에 중단됐다.
+- `127.0.0.1`에 `TIME_WAIT`가 남고 같은 포트의 다른 IPv4 주소, 다른 IPv4 매핑 주소 또는 IPv6 전용 주소에 리슨 전 소켓이 있는 경우에는 복원·대사가 통과했다. 루프백 자체, IPv4 와일드카드, IPv4를 받는 IPv6 와일드카드와 루프백을 가리키는 IPv4 매핑 주소의 점유는 볼륨 생성 전에 차단했다.
+- 새 DB의 대사 결과가 백업 보고서와 같았고, Spring 시작 시 Flyway V1~V7의 적용 이력과 체크섬을 검증했다. 새 마이그레이션은 적용되지 않았다.
+- 검증용 CA를 신뢰한 Linux Chromium 158에서 기존 계정 세 개로 재로그인했다. 미인증 `401`, 새 CSRF 세션과 쿠키 속성, 낙찰가 500 Gold, 본인 판매·입찰 기록 및 비소유자의 입찰 상세 `404`를 확인했다. 판매자·낙찰자·보관 아이템 판매자의 가용·예약·총 Gold는 각각 `1,100·400·1,500`, `500·0·500`, `1,000·0·1,000`이었다.
+- 정산된 아이템은 같은 ID로 낙찰자에게 속했고, 미정산 아이템은 원래 판매자에게 `AUCTION_HELD` 상태로 남았다. HTTPS 확인 후에도 DB 소유자와 대사 결과는 백업과 일치했다. 검증용 컨테이너·네트워크를 종료하고 볼륨을 보존했다.
+
 ## PostgreSQL 클라이언트 의존성 확인
 
 Spring Boot 4.1.2 BOM이 선택한 R2DBC PostgreSQL `1.1.3.RELEASE`는 배포된 POM에서 SCRAM 3.2를 선언한다. 확인 당시 최신 드라이버 릴리스가 이 버전이어서 `scram-client`와 `scram-common`에 런타임 제약을 걸어 둘 다 3.4로 올렸다. 공급사 권고의 최소 수정 버전은 3.3이며, 3.4에는 후속 호환성 수정도 포함된다. BOM이 선택하는 드라이버가 수정 버전의 두 모듈을 가져오면 제약 제거 후 다시 검증한다. [드라이버 POM](https://repo.maven.apache.org/maven2/org/postgresql/r2dbc-postgresql/1.1.3.RELEASE/r2dbc-postgresql-1.1.3.RELEASE.pom) · [OnGres 권고](https://github.com/ongres/scram/security/advisories/GHSA-p9jg-fcr6-3mhf) · [SCRAM 변경 이력](https://github.com/ongres/scram/blob/main/CHANGELOG.md)
