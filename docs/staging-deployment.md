@@ -134,6 +134,62 @@ npm --prefix frontend run test:staging-release -- \
 
 실행 로그 경로는 시작 시 출력한다. `.gradle/staging-release-rehearsals/` 아래 해당 실행의 `result.log`에서 릴리스 SHA, 통과·실패 단계와 실패 원인을 확인한다. `compose.log`에는 전환 직전과 종료 시의 PostgreSQL·Spring·Nginx 로그가 남는다. 정상 종료와 검증 실패 시 실행이 시작한 서비스만 종료하고 검증용 PostgreSQL 볼륨을 보존한다. [이슈 #113](https://github.com/JM-Na/rpg-auction/issues/113)
 
+### Staging HTTPS 실행 경로와 Flyway 복귀
+
+[#135](https://github.com/JM-Na/rpg-auction/issues/135)는 자동 HTTPS 검사의 실행 경로를 보강한다. 자동 검사 `--check`는 한 릴리스의 Compose·Nginx, `/market`에서의 동일 출처 `GET /auctions`와 HTML·해시 자산 캐시를 검증한다. 두 릴리스의 스키마 호환성은 `--flyway-rollback`으로 같은 PostgreSQL 볼륨에서 확인한다. [워크플로](../.github/workflows/staging-https.yml) · [릴리스 검사 스크립트](../frontend/test/smoke/staging-release.mjs)
+
+#### 자동 실행 경로
+
+`main` 대상 PR과 `main` 푸시에 같은 경로 목록을 적용한다. 경로는 스테이징에서 기동하는 JAR, 배포하는 프론트 빌드, 배포 설정과 검증 스크립트의 입력을 기준으로 선정한다. 공유 모듈의 변경도 반영하기 위해 Java와 프론트 런타임 소스를 디렉터리 단위로 포함한다. [GitHub Actions 경로 필터](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore)
+
+| 대상 | 실행 경로 | 검사 이유 |
+| --- | --- | --- |
+| 배포와 검사 | `deploy/staging/**`, `.github/workflows/staging-https.yml`, `frontend/test/smoke/staging-environment.mjs`, `frontend/test/smoke/staging-release.mjs`, `frontend/test/smoke/auction.mjs`, `frontend/test/smoke/environment.mjs` | Compose·Nginx·TLS, 검증 스크립트와 공통 헬퍼 |
+| Spring 앱과 스키마 | `src/main/java/**`, `src/main/resources/**` | 실제 API와 인증·세션 코드, `application.properties` 및 프로필 설정, `db/migration/**`를 사용하는 기동 |
+| 백엔드 빌드 | `build.gradle`, `settings.gradle`, `gradle.properties`, `gradle/**`, `gradlew`, `.gitattributes` | JAR에 들어가는 Spring·Flyway·PostgreSQL 의존성 및 빌드 입력 |
+| 프론트 배포물 | `frontend/index.html`, `frontend/src/**`, `frontend/public/**`, `frontend/vite.config.ts`, `frontend/tsconfig.json`, `frontend/.node-version`, `frontend/package.json`, `frontend/package-lock.json` | 브라우저가 받는 HTML·JS·정적 자산과 API 호출, 프론트 빌드 입력 |
+
+대표 경로로 Spring 설정, Flyway 마이그레이션, API 소스, 프론트 소스는 실행 대상이고 설계 문서와 단위 테스트 전용 변경은 실행 대상에서 빠지는지 확인한다. 실제 GitHub 실행 증거는 필터가 반영된 기준 브랜치에서 `application.properties` 또는 마이그레이션 파일만 바꾼 검증 PR로 확보한다. 필터 YAML 변경도 실행 조건을 만족하므로, 필터 개정 PR의 성공과 단독 경로 실행 결과를 각각 기록한다. 실제 실행의 통과 기준은 기존 Compose 격리 검사, `nginx -t`, HTTPS API 라우팅, HTML `no-store`와 조건부 요청, 해시 자산 `immutable`이다.
+
+#### 같은 볼륨에서 이전 릴리스로 복귀
+
+- 이전 릴리스 A는 실제 복귀 대상으로 정한 SHA, 후보 릴리스 B는 배포를 검토하는 SHA로 고정한다. 서로 다른 작업 트리에서 각 SHA의 Spring JAR와 프론트를 함께 빌드한다. 새 Compose 프로젝트와 빈 PostgreSQL 17 볼륨, 같은 이미지 digest와 임시 HTTPS 주소를 사용한다. A와 B의 R2DBC와 Flyway가 모두 같은 프로젝트의 `db`를 가리키는지 확인한다.
+- A를 기동해 테스트 계정으로 낙찰·정산 완료 거래 한 건과 최고 입찰·예약 Gold가 남아 있는 `OPEN` 경매 한 건을 만든다. 판매자와 입찰자의 거래·자산 기준값, DB 컨테이너 ID·시작 시각·데이터 볼륨 이름, Flyway 이력을 기록한다. 리허설의 비교 구간에는 검증 외 쓰기를 막고 정산 스케줄러를 멈춰 기준값을 고정한다. 실제 배포에 앞서 쓰기 중단 시점과 체크섬 검증을 마친 전환 전 백업도 기록한다. [기존 백업 절차](#릴리스-전환과-복귀)
+- Nginx를 멈춘 다음 같은 Compose 프로젝트에서 `up -d --wait --no-deps --force-recreate app`으로 B를 기동한다. Spring이 새 Flyway 버전을 적용한 뒤 건강 검사와 이력·스키마를 확인한다. 그 뒤 `web`을 B의 정적 파일로 재생성하고 HTTPS에서 재로그인해 거래·자산 조회를 확인한다.
+- 같은 순서로 A의 Spring JAR과 정적 파일을 다시 연결한다. DB 컨테이너와 볼륨, B가 적용한 스키마와 Flyway 이력을 보존한다. 전환 중 기동 또는 API 검사가 실패하면 Nginx를 중지하고, 검증용 서비스 정리 전에 실패 단계의 Flyway 이력과 DB 식별 정보, Spring·Nginx 로그를 수집한다. 검증용 PostgreSQL 볼륨을 보존한다. [기존 Compose 전환 코드](../frontend/test/smoke/staging-environment.mjs)
+
+Flyway 모드는 앞 절과 같은 Linux Docker·Node.js·Chromium 환경에서 실행한다. 신규 릴리스가 적용할 버전 SQL을 적용 순서대로 `버전:SQL파일명` 인수에 넣는다. 아래 `V8__rehearsal_add_item_note.sql`은 시험용 후보의 예다. 실제 릴리스에서는 후보 JAR에 들어 있는 버전과 파일명을 사용한다.
+
+```bash
+npm --prefix frontend run test:staging-release -- --flyway-rollback \
+  "$staging_dir/releases/$previous_sha" "$staging_dir/releases/$next_sha" \
+  8:V8__rehearsal_add_item_note.sql
+```
+
+마이그레이션만 바뀌어 정적 파일이 같은 경우에도 예상 HTML·JS 내용과 캐시 헤더를 확인한다. 전환은 실제 마운트 경로와 JAR SHA-256으로 판정한다. 서로 다른 JS 해시 사이의 캐시는 기본 `test:staging-release` 모드로 리허설한다.
+
+#### 리허설 통과 기준
+
+| 확인 항목 | 통과 기준 |
+| --- | --- |
+| 배포물과 DB 연속성 | A → B → A의 실제 JAR SHA-256, 정적 파일과 마운트가 각 단계의 릴리스와 일치한다. PostgreSQL 컨테이너 ID, 시작 시각과 데이터 볼륨이 세 단계에서 일치한다. |
+| Flyway 적용과 보존 | A의 기준 이력은 성공 행으로 구성되고 B에서도 같은 순서·버전·스크립트·체크섬을 유지한다. B는 후보의 마이그레이션 계획에 기록한 버전·스크립트만 성공 행으로 추가한다. A로 복귀한 후에는 전체 이력과 `public` 스키마 덤프의 해시가 B 기동 직후와 일치한다. 후보가 바꾸는 열·제약과 데이터 변환은 해당 기능의 검증으로 확인한다. |
+| 세션과 HTTPS | 각 전환 후 이전 세션의 본인 API는 `401 AUTH_REQUIRED`를 반환한다. 판매자와 입찰자가 별도 브라우저 세션에서 HTTPS로 재로그인하면 공개 경매와 본인 조회가 정상 응답하고 계정별 정보가 분리된다. |
+| 거래와 자산 | 낙찰가·확정 시각·입찰 ID·승인 금액, 두 회원의 가용·예약·총 Gold, 같은 아이템 ID의 보관 상태와 최종 소유자가 A의 기준값과 일치한다. 공개 상세, `/me/auctions`, `/me/bids`, `/me/wallet`, `/me/items`와 DB 조회를 대조한다. 신규 B 응답에는 새 객체 필드를 허용하고 A에서 확인한 필드의 값과 목록 개수·순서를 그대로 비교한다. |
+| 쓰기 호환성 | 기준 데이터 대조 후 A로 추가 테스트 경매를 등록하고 잔액·아이템 보관 상태를 확인한다. 마이그레이션이 그 외 쓰기 경로의 열·제약에 영향을 주면 격리 DB에서 해당 요청도 검증한다. B가 새 형식의 데이터를 쓰는 변경이면 B에서 대표 데이터를 생성하고 복귀한 A에서 조회한다. |
+
+이력은 `flyway_schema_history`에서 `installed_rank`, `version`, `type`, `script`, `checksum`, `success`를 순서대로 읽어 비교한다. 실패 행도 조회에 포함한다. Flyway는 새 버전의 이력을 `Future`로 분류할 수 있고 기본 무시 패턴은 `*:future`다. 기동 성공과 함께 이력 전체, 실제 DB 스키마와 API 동작을 확인한다. 두 앱은 각 릴리스의 Flyway 설정으로 기동하고 이력이나 체크섬을 조정하지 않는다. [Flyway 이력 상태](https://documentation.red-gate.com/flyway/flyway-concepts/migrations/flyway-schema-history-table) · [Flyway 검증 패턴](https://documentation.red-gate.com/fd/flyway-ignore-migration-patterns-setting-277579002.html)
+
+합성 후보의 첫 리허설은 기존 데이터와 API가 유지되는 추가 마이그레이션으로 구성한다. 실패 리허설에서는 신규 앱이 동작한 뒤 이전 앱의 기동 또는 SQL 조회가 막히는 스키마 변경을 별도 시험용 후보로 재현한다. 성공 시험은 A → B → A 전 단계를 통과해야 한다. 실패 시험은 B의 정상 기동과 마이그레이션 적용을 먼저 확인한 뒤 A 단계에서 종료 코드 `1`과 `릴리스 판단 배포 보류`를 남겨야 한다. 시험용 마이그레이션은 격리된 릴리스 작업 트리에서만 준비한다. 실행 경로의 `result.log`에는 Flyway 전체 이력과 스키마 해시, DB 컨테이너와 볼륨 정보가 남고 `compose.log`에는 전환과 종료 시점의 서비스 로그가 남는다.
+
+#135 리허설에서는 `item_definitions`에 nullable 열을 추가한 후보가 같은 볼륨에서의 복귀와 이전 앱의 판매 등록을 통과했다. `name` 열을 바꾸고 새 열을 사용하는 별도 후보는 HTTPS 조회까지 통과했다. 이전 앱을 다시 기동하자 기존 열 조회가 SQLSTATE `42703`으로 실패했고, 리허설은 Flyway 이력과 볼륨을 보존한 채 코드 `1`로 배포 보류를 기록했다.
+
+#### 릴리스 판단
+
+- **배포 가능** — 실제 후보와 복귀 대상 SHA로 리허설을 통과했다. 릴리스 기록에 두 SHA, PostgreSQL 이미지·볼륨, 단계별 Flyway 이력, HTTPS·거래·자산 결과와 증거 로그를 남긴다.
+- **배포 보류** — 이전 앱의 기동·조회·필요한 쓰기 중 하나라도 실패하거나 스키마·데이터 보존을 확인할 수 없다. 기본 대응은 양쪽 앱이 동작하는 추가형 스키마를 먼저 배포하고, 기존 열·제약 제거는 이전 앱으로 복귀해야 하는 기간을 지난 뒤 별도 릴리스에서 진행하는 것이다.
+- 이미 새 스키마가 적용된 뒤 호환 불가가 드러나면 쓰기를 멈추고 현재 볼륨과 로그를 보존한다. 같은 스키마에서 동작하는 수정 릴리스를 검증해 전진 복구하거나, 전환 전 완료 백업을 별도 볼륨에 복원하는 방안을 판단한다. 백업 복원은 백업 이후 거래에 미치는 영향과 허용 복구 시점을 확인하고 승인한 뒤 진행한다. [원본 DB 중단 복구](#원본-db-중단-복구)
+
 ## PostgreSQL 백업 복원 리허설
 
 같은 릴리스의 Spring JAR와 프론트 빌드를 사용해 완료 백업을 별도 Compose 프로젝트의 새 PostgreSQL 볼륨에 복원한다. 원본은 둔 채 판매자·낙찰자의 정산 완료 거래 한 건을 고르고, 낙찰가·확정 시각·입찰 내역, 두 계정의 가용·예약·총 Gold, 낙찰 아이템의 ID와 소유자를 기록한다. [이슈 #112](https://github.com/JM-Na/rpg-auction/issues/112)

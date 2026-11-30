@@ -108,9 +108,11 @@ export async function signupFromAuction(page, { auctionId, itemName }, loginId, 
   return { memberId };
 }
 
-export async function assertWallet(page, memberId, availableGold, reservedGold) {
+export async function assertWallet(page, memberId, availableGold, reservedGold, { allowAdditionalFields = false } = {}) {
   const wallet = await requestJson(page.request, 'GET', '/me/wallet', 200);
-  assert.deepEqual(wallet, { memberId, availableGold, reservedGold, totalGold: availableGold + reservedGold });
+  const expected = { memberId, availableGold, reservedGold, totalGold: availableGold + reservedGold };
+  const assertBalance = allowAdditionalFields ? assert.partialDeepStrictEqual : assert.deepEqual;
+  assertBalance(wallet, expected);
   return wallet;
 }
 

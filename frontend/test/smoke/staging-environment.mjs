@@ -12,6 +12,7 @@ import { auctionFixtures, resolveLocalDocker } from './environment.mjs';
 const run = promisify(execFile);
 const database = 'rpg_auction_staging';
 const defaultComposeFile = fileURLToPath(new URL('../../../deploy/staging/compose.yaml', import.meta.url));
+const recoveryComposeFile = fileURLToPath(new URL('../../../deploy/staging/compose.recovery.yaml', import.meta.url));
 const gradleDirectory = fileURLToPath(new URL('../../../.gradle/', import.meta.url));
 
 // 같은 초의 mtime과 같은 크기로 기존 Nginx의 ETag 충돌 조건을 만든다.
@@ -143,7 +144,9 @@ export async function startStaging(resources, signal, logDirectory, releasePaths
   const password = randomUUID();
   const file = resolve(composeFile);
   let active = releases[0];
-  const compose = (args, timeout) => docker(['compose', '-f', file, '-p', project, ...args], {
+  let settlementPaused = false;
+  const compose = (args, timeout) => docker(['compose', '-f', file,
+    ...(settlementPaused ? ['-f', recoveryComposeFile] : []), '-p', project, ...args], {
     timeout,
     env: {
       RPG_STAGING_RELEASE_DIR: active.directory, RPG_STAGING_TLS_DIR: tls,
@@ -152,26 +155,34 @@ export async function startStaging(resources, signal, logDirectory, releasePaths
   });
 
   // 서비스를 시작하기 전에 Compose 구문과 검증 프로젝트의 DB·포트 격리를 확인한다.
-  const { stdout: configuration } = await compose(['config', '--format', 'json']);
-  const config = JSON.parse(configuration);
-  assert.equal(config.name, project, '격리 Compose 프로젝트 이름');
-  const dbMount = config.services.db.volumes?.find(mount => mount.target === '/var/lib/postgresql/data');
-  assert.ok(dbMount?.type === 'volume' && dbMount.source === 'staging-db', '검증용 PostgreSQL 데이터 마운트');
-  assert.equal(config.volumes['staging-db'].name, volume, '검증용 PostgreSQL 볼륨 이름');
-  assert.ok(!config.volumes['staging-db'].external, '검증용 PostgreSQL 볼륨은 프로젝트에서 생성합니다.');
-  const dataNetwork = config.networks?.data;
-  assert.ok(dataNetwork?.name === project + '_data' && dataNetwork.internal && !dataNetwork.external
-    && Object.hasOwn(config.services.db.networks ?? {}, 'data')
-    && Object.hasOwn(config.services.app.networks ?? {}, 'data'), '검증 프로젝트의 내부 DB 네트워크');
+  async function verifyConfiguration() {
+    const { stdout: configuration } = await compose(['config', '--format', 'json']);
+    const config = JSON.parse(configuration);
+    assert.equal(config.name, project, '격리 Compose 프로젝트 이름');
+    const dbMount = config.services.db.volumes?.find(mount => mount.target === '/var/lib/postgresql/data');
+    assert.ok(dbMount?.type === 'volume' && dbMount.source === 'staging-db', '검증용 PostgreSQL 데이터 마운트');
+    assert.equal(config.volumes['staging-db'].name, volume, '검증용 PostgreSQL 볼륨 이름');
+    assert.ok(!config.volumes['staging-db'].external, '검증용 PostgreSQL 볼륨은 프로젝트에서 생성합니다.');
+    const dataNetwork = config.networks?.data;
+    assert.ok(dataNetwork?.name === project + '_data' && dataNetwork.internal && !dataNetwork.external
+      && Object.hasOwn(config.services.db.networks ?? {}, 'data')
+      && Object.hasOwn(config.services.app.networks ?? {}, 'data'), '검증 프로젝트의 내부 DB 네트워크');
 
-  verifyDatabaseUrls(config.services.app, project);
+    verifyDatabaseUrls(config.services.app, project);
+    if (settlementPaused) {
+      assert.equal(config.services.app.environment.AUCTION_SETTLEMENT_SCHEDULING_ENABLED, 'false',
+        'Flyway 전환 중 정산 스케줄러 중지');
+    }
 
-  const webPorts = config.services.web.ports ?? [];
-  const [webPort] = webPorts;
-  assert.ok(webPorts.length === 1 && webPort.host_ip === '127.0.0.1'
-    && Number(webPort.published) === port && webPort.target === 443
-    && !config.services.db.ports?.length && !config.services.app.ports?.length, 'HTTPS만 격리된 루프백 포트에 공개합니다.');
-  console.log('docker compose config 통과');
+    const webPorts = config.services.web.ports ?? [];
+    const [webPort] = webPorts;
+    assert.ok(webPorts.length === 1 && webPort.host_ip === '127.0.0.1'
+      && Number(webPort.published) === port && webPort.target === 443
+      && !config.services.db.ports?.length && !config.services.app.ports?.length,
+    'HTTPS만 격리된 루프백 포트에 공개합니다.');
+    console.log('docker compose config 통과');
+  }
+  await verifyConfiguration();
 
   const composeLog = join(logDirectory, 'compose.log');
   async function collectLogs(phase) {
@@ -204,6 +215,17 @@ export async function startStaging(resources, signal, logDirectory, releasePaths
     return { id, startedAt, volume };
   }
 
+  async function schemaHash() {
+    signal.throwIfAborted();
+    const { stdout } = await compose(['exec', '-T', 'db', 'pg_dump', '-U', database, '-d', database,
+      '--schema=public', '--schema-only', '--no-owner', '--no-privileges', '--restrict-key=RehearsalSchema'], 30_000);
+    return createHash('sha256').update(stdout).digest('hex');
+  }
+
+  async function stopWeb() {
+    if (databaseState) await compose(['stop', 'web'], 25_000);
+  }
+
   async function verifyMounts() {
     for (const [service, destination, file] of [
       ['app', '/release/app.jar', 'app.jar'], ['web', '/usr/share/nginx/html', 'web'],
@@ -224,7 +246,7 @@ export async function startStaging(resources, signal, logDirectory, releasePaths
   }
 
   let databaseState;
-  async function deploy(release) {
+  async function deploy(release, { pauseSettlement = false } = {}) {
     signal.throwIfAborted();
     if (!databaseState) {
       // 마운트가 올바른 새 DB에서만 회원·경매 준비를 허용한다.
@@ -254,8 +276,13 @@ export async function startStaging(resources, signal, logDirectory, releasePaths
       await compose(['up', '-d', '--wait', '--wait-timeout', '45', 'web'], 75_000);
     } else {
       await collectLogs('전환 직전');
-      await compose(['stop', 'web'], 25_000);
+      await stopWeb();
       active = release;
+      if (pauseSettlement) {
+        // 첫 거래 정산 뒤부터 기존 예약과 아이템 상태를 각 릴리스에서 그대로 대조한다.
+        settlementPaused = true;
+        await verifyConfiguration();
+      }
       await compose(['up', '-d', '--wait', '--wait-timeout', '60', '--no-deps', '--force-recreate', 'app'], 90_000);
       await compose(['up', '-d', '--wait', '--wait-timeout', '45', '--no-deps', '--force-recreate', 'web'], 75_000);
     }
@@ -265,7 +292,8 @@ export async function startStaging(resources, signal, logDirectory, releasePaths
   }
 
   return {
-    baseURL: 'https://127.0.0.1:' + port, project, volume, cert, releases, htmlSize, htmlMtime, deploy, query,
+    baseURL: 'https://127.0.0.1:' + port, project, volume, cert, releases, htmlSize, htmlMtime,
+    deploy, query, dbState, schemaHash, stopWeb,
     ...auctionFixtures(query),
   };
 }
