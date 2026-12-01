@@ -140,12 +140,61 @@ verify_checksum() {
     fail '백업 체크섬이 일치하지 않습니다.'
 }
 
+validate_report() {
+  # 사양 행의 필수 값까지 확인한 뒤 볼륨을 만든다. 빈 옵션 배열은 정상이다.
+  jq -es '
+    def integer_between($min; $max): type == "number" and floor == . and . >= $min and . <= $max;
+    def bigint_magnitude($max): length < 19 or (length == 19 and . <= $max);
+    def id_text: type == "string" and test("\\A(0|-?[1-9][0-9]*)\\z") and
+      (if startswith("-") then .[1:] | bigint_magnitude("9223372036854775808")
+       else bigint_magnitude("9223372036854775807") end);
+    def options: type == "array" and all(.[];
+      type == "object" and (.code | type == "string" and test("\\A[A-Z][A-Z0-9_]{0,31}\\z")) and
+      (.value | integer_between(1; 10000)));
+    length == 1 and (.[0] | type == "object" and (.gold | type == "object") and
+    (.wallets | type == "array") and (.held_items | type == "array") and (.mismatches | type == "object") and
+    (if has("report_version") then
+       .report_version == 2 and
+       (.item_specs | type == "array" and all(.[];
+         type == "object" and (.item_id | id_text) and (.enhancement_level | integer_between(0; 15)) and
+         (.options | options))) and
+       (.auction_item_specs | type == "array" and all(.[];
+         type == "object" and (.auction_id | id_text) and (.item_id | id_text) and
+         (.item_enhancement_level | integer_between(0; 15)) and (.options | options)))
+     else
+       ((has("item_specs") or has("auction_item_specs")) | not)
+     end))' "$1" >/dev/null || fail '백업 대사 보고서 형식이 올바르지 않습니다.'
+}
+
+compare_reports() {
+  local expected=$1 restored=$2 expected_version restored_version differences
+  cmp -s -- "$expected" "$restored" && return
+  expected_version=$(jq -er 'if has("report_version") then 2 else 1 end' "$expected")
+  restored_version=$(jq -er '.report_version // 1' "$restored")
+  if [[ $expected_version != "$restored_version" ]]; then
+    if [[ $restored_version == 2 ]]; then
+      fail 'V8 사양 대사 기준이 없는 기존 형식의 백업입니다.'
+    fi
+    fail '백업 보고서 형식과 복원 스키마가 일치하지 않습니다.'
+  fi
+  if [[ $restored_version == 2 ]]; then
+    differences=$(jq -er --slurpfile restored "$restored" '
+      [if .item_specs != $restored[0].item_specs then "현재 아이템 사양 대사 불일치" else empty end,
+       if .auction_item_specs != $restored[0].auction_item_specs then "경매 등록 스냅샷 대사 불일치" else empty end]
+      | join("\n")' "$expected")
+    [[ -z $differences ]] || fail "$differences"
+  fi
+  fail '백업과 복원 DB의 Gold·아이템 대사 결과가 다릅니다.'
+}
+
 restore() {
   local source=$1 target=$2 bundle=${3%/}
   local source_db source_volume source_image
   [[ $source != "$target" ]] || fail '원본과 다른 복원 프로젝트를 지정하세요.'
+  command -v jq >/dev/null || fail '복원에는 jq가 필요합니다.'
   require_complete_bundle "$bundle"
   verify_checksum "$bundle"
+  validate_report "$bundle/$report_name"
   read_archive "$source" "$bundle/archive.dump" || fail '백업 아카이브를 끝까지 읽지 못했습니다.'
 
   source_db=$(compose "$source" ps -q db)
@@ -206,7 +255,7 @@ restore_target() {
   output=$(mktemp -- "${TMPDIR:-/tmp}/rpg-auction-reconciliation.XXXXXXXX")
   printf '복원 대사 보고서 %s\n' "$output" >&2
   reconcile "$target" > "$output"
-  cmp -s -- "$bundle/$report_name" "$output" || fail '백업과 복원 DB의 Gold·아이템 대사 결과가 다릅니다.'
+  compare_reports "$bundle/$report_name" "$output"
   printf '복원 대사 통과 %s\n' "$target"
   restore_started=''
 }
@@ -350,9 +399,7 @@ restore_offline() {
   recovery_input=$(mktemp -d -- "${TMPDIR:-/tmp}/rpg-auction-recovery-input.XXXXXXXX")
   cp -- "$bundle/archive.dump" "$bundle/$report_name" "$bundle/SHA256SUMS" "$recovery_input/"
   verify_checksum "$recovery_input"
-  jq -es 'length == 1 and (.[0] | type == "object" and (.gold | type == "object") and
-    (.wallets | type == "array") and (.held_items | type == "array") and (.mismatches | type == "object"))' \
-    "$recovery_input/$report_name" >/dev/null || fail '백업 대사 보고서 형식이 올바르지 않습니다.'
+  validate_report "$recovery_input/$report_name"
   header=$(read_recovery_archive "$image" "$recovery_input/archive.dump" --list) ||
     fail '백업 아카이브 목차를 읽지 못했습니다.'
   [[ $header =~ $server_major && ${BASH_REMATCH[1]} == 17 &&
