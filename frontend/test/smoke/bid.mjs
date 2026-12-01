@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium, expect, request } from '@playwright/test';
 import { clearFailureReport, writeFailureReport } from '../failure-report.mjs';
 import { startEnvironment } from './environment.mjs';
+import { verifyItemSpecSearch } from './item-spec.mjs';
 import {
   assertWallet, durationHours, firstBidGold, initialGold, inventoryPath, loginFrom, loginSeller, matchesResponse,
   openAuctionForSmoke, ownedItems, prepareRegistration, readInventory, readJson, registerAuction, requestJson,
@@ -968,6 +969,9 @@ try {
   await zeroPage.goto(walletPath);
   await loginFrom(zeroPage, zeroMember, walletPath);
   await assertWalletView(zeroPage, zeroMember.memberId, 0, 0);
+
+  beginStage('실제 v3 강화·옵션 검색, 더 보기, 상세·로그인 복귀와 초기화 검증');
+  await verifyItemSpecSearch(browser, environment);
   beginStage('임시 서비스 정리');
 } catch (error) {
   process.exitCode = 1;
@@ -981,4 +985,4 @@ try {
   process.removeListener('SIGINT', interrupt);
   process.removeListener('SIGTERM', interrupt);
 }
-if (!process.exitCode) console.log('판매 등록·최고가 갱신·재입찰·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도, 세션 만료 복구와 Gold 지갑 검증 통과');
+if (!process.exitCode) console.log('판매 등록·최고가 갱신·재입찰·낙찰 정산, 판매 취소·유예 종료 거절, 자동 유찰, 동시 입찰, 응답 유실 후 입찰·등록·취소 재시도, 세션 만료 복구, Gold 지갑과 강화·옵션 검색 검증 통과');

@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuctionHeading, AuctionItemArt } from './AuctionArsenal';
+import { AuctionSpecFilters, type SpecFilterError } from './AuctionSpecFilters';
 import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
 import {
-  AuctionQueryError, defaultFilters, fetchAuctionPage, filterParams, phases, readFilters,
-  type Auction, type Filters, type Phase,
+  auctionFilterKey, AuctionQueryError, defaultFilters, emptySpecFilters, fetchAuctionPage, filterParams, hasSpecFilters,
+  phases, readFilters,
+  type Auction, type Filters, type Phase, type PublicAuction, type SpecFilters,
 } from './auctionQuery';
 import { inventoryPath, mySalesPath, walletPath } from './marketRoutes';
 
 type MarketView = { status: 'loading' | 'error' } | {
   status: 'ready';
-  items: Auction[];
+  items: PublicAuction[];
   cursor: string | null;
   more: 'idle' | 'loading' | 'error' | 'invalid-cursor';
 };
@@ -27,7 +29,7 @@ function AuctionTiming({ auction, now }: { auction: Auction; now: number }) {
   }
 }
 
-function AuctionResults({ items, filters }: { items: Auction[]; filters: Filters }) {
+function AuctionResults({ items, filters }: { items: PublicAuction[]; filters: Filters }) {
   const [now, setNow] = useState(Date.now);
   const hasCountdown = items.some(({ phase }) => phase === 'BIDDING');
   const search = filterParams(filters).toString();
@@ -45,6 +47,12 @@ function AuctionResults({ items, filters }: { items: Auction[]; filters: Filters
           <AuctionItemArt itemName={auction.itemName} />
           <div className="market-item">
             <h2><a href={`/market/${auction.auctionId}?${search}`}>{auction.itemName}</a></h2>
+            {auction.itemSpec && (
+              <div className="market-item-spec">
+                <span className="arsenal-enhancement">강화 +{auction.itemSpec.enhancementLevel}</span>
+                <span>{auction.itemSpec.optionCount > 0 ? `옵션 ${auction.itemSpec.optionCount}개` : '옵션 없음'}</span>
+              </div>
+            )}
             <span className="arsenal-lot-number">경매 #{auction.auctionId}</span>
             <span className="market-phase" data-phase={auction.phase}>{phases[auction.phase]}</span>
           </div>
@@ -62,6 +70,8 @@ function AuctionResults({ items, filters }: { items: Auction[]; filters: Filters
 export function AuctionMarket() {
   const [filters, setFilters] = useState(readFilters);
   const [draft, setDraft] = useState(filters.q);
+  const [specDraft, setSpecDraft] = useState(filters.spec);
+  const [specError, setSpecError] = useState<SpecFilterError | null>(null);
   const [view, setView] = useState<MarketView>({ status: 'loading' });
   const [retryBlocked, setRetryBlocked] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -69,7 +79,7 @@ export function AuctionMarket() {
   const retryTimers = useRef(new Map<string, number>());
 
   const load = useCallback(async (criteria: Filters, cursor: string | null = null) => {
-    const filterKey = filterParams(criteria).toString();
+    const filterKey = auctionFilterKey(criteria);
     const waiting = retryTimers.current.has(filterKey);
     if ((waiting && activeFilterKey.current === filterKey) || (cursor !== null && pending.current)) return;
     pending.current?.abort();
@@ -127,6 +137,8 @@ export function AuctionMarket() {
       const restored = readFilters();
       setFilters(restored);
       setDraft(restored.q);
+      setSpecDraft(restored.spec);
+      setSpecError(null);
       void load(restored);
     }
 
@@ -148,21 +160,32 @@ export function AuctionMarket() {
     };
   }, [load]);
 
-  function applyFilters(next: Filters) {
-    if (next.q === filters.q && next.phase === filters.phase) return;
+  function applyFilters(next: Filters, reload = false) {
+    const search = filterParams(next).toString();
+    if (!reload && search === filterParams(filters).toString()) return;
+    const sameSearch = auctionFilterKey(next) === auctionFilterKey(filters);
     const url = new URL(window.location.href);
-    url.search = filterParams(next).toString();
-    window.history.pushState(null, '', url);
+    if (url.search.slice(1) !== search) {
+      url.search = search;
+      window.history.pushState(null, '', url);
+    }
     setFilters(next);
-    void load(next);
+    if (reload || !sameSearch) void load(next);
   }
 
   function clearFilters() {
     setDraft('');
-    applyFilters(defaultFilters);
+    updateSpecDraft(emptySpecFilters);
+    applyFilters(defaultFilters, true);
   }
 
-  const filtered = filters.q !== '' || filters.phase !== defaultFilters.phase;
+  function updateSpecDraft(next: SpecFilters) {
+    setSpecDraft(next);
+    setSpecError(null);
+  }
+
+  const specApplied = hasSpecFilters(filters.spec);
+  const filtered = filters.q !== '' || filters.phase !== defaultFilters.phase || specApplied;
 
   return (
     <main className="market auction-market auction-arsenal">
@@ -194,6 +217,11 @@ export function AuctionMarket() {
             </select>
           </div>
           <button type="button" onClick={clearFilters}>조건 초기화</button>
+          <AuctionSpecFilters draft={specDraft} applied={specApplied} error={specError}
+            onChange={updateSpecDraft} onError={setSpecError} onApply={spec => {
+              updateSpecDraft(spec);
+              applyFilters({ ...filters, spec });
+            }} />
         </div>
 
         {view.status === 'loading' && <p className="market-message" role="status">경매 목록을 불러오는 중입니다.</p>}

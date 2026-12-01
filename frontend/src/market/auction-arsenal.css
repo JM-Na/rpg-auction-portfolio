@@ -114,6 +114,7 @@
 .auction-arsenal .market-message,
 .auction-arsenal .market-detail-facts,
 .auction-arsenal .auction-detail-overview,
+.auction-arsenal .arsenal-spec-panel,
 .auction-arsenal .market-action-dialog {
   border-color: var(--line);
   border-radius: 0;
@@ -249,6 +250,107 @@
 .auction-arsenal .market-price small {
   color: var(--muted);
   font: 0.8rem "Arsenal Sans KR", system-ui, sans-serif;
+}
+
+.market-spec-filters {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-block-start: 0.5rem;
+  border-top: 1px solid var(--line);
+}
+
+.market-spec-filters summary {
+  min-height: 2.75rem;
+  padding-block: 0.65rem;
+  color: var(--accent);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.market-spec-applied {
+  margin-inline-start: 0.75rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.market-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 0.65rem 0.85rem;
+  align-items: end;
+}
+
+.market label.market-spec-field {
+  min-width: 0;
+  margin: 0;
+}
+
+.market-spec-field :is(input, select) {
+  display: block;
+  margin-block-start: 0.3rem;
+}
+
+.market-spec-field input:disabled {
+  opacity: 0.55;
+}
+
+.market-spec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-block-start: 0.8rem;
+  color: var(--muted);
+}
+
+.market-spec-filters [role="alert"] {
+  margin-block: 0.75rem 0;
+  color: #ffc0ab;
+}
+
+.market-item-spec {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.55rem;
+  margin-block: 0.25rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.arsenal-enhancement {
+  color: var(--accent);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.arsenal-spec-panel {
+  margin-block: 1rem;
+  padding: 0.9rem 1.25rem;
+  border: 1px solid var(--line);
+}
+
+.arsenal-spec-panel h2 {
+  margin: 0 0 0.6rem;
+  font-size: 1.25rem;
+}
+
+.arsenal-spec-panel dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: 0.6rem 1rem;
+  margin: 0;
+}
+
+.arsenal-spec-panel dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.arsenal-spec-panel dd {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
 }
 
 .arsenal-art {

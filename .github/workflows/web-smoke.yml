@@ -28,6 +28,7 @@ on:
       - 'src/main/java/com/example/rpgauction/auction/Cancellation*.java'
       - 'src/main/java/com/example/rpgauction/auction/Registration*.java'
       - 'src/main/java/com/example/rpgauction/auction/Settlement*.java'
+      - 'src/main/java/com/example/rpgauction/auction/query/AuctionItemSpecFilter.java'
       - 'src/main/java/com/example/rpgauction/auction/query/AuctionQuery*.java'
       - 'src/main/java/com/example/rpgauction/auction/query/MyAuctionsQuery*.java'
       - 'src/main/java/com/example/rpgauction/bidding/**'

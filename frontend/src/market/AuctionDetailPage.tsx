@@ -5,22 +5,44 @@ import { DetailSession, useDetailSession } from '../auth/DetailSession';
 import { AuctionHeading, AuctionItemArt } from './AuctionArsenal';
 import { AuctionBid } from './AuctionBid';
 import { goldFormat, remainingTime, timeFormat } from './auctionPresentation';
-import { AuctionDetailQueryError, fetchAuctionDetail, filterParams, phases, readFilters,
-  type AuctionDetail } from './auctionQuery';
+import { AuctionDetailQueryError, fetchAuctionDetail, filterParams, hasSpecFilters, phases, readFilters,
+  type AuctionDetail, type DetailedItemSpec, type PublicAuctionDetail } from './auctionQuery';
 import { loginHref, readAuctionId } from './marketRoutes';
 import { clearPendingBids } from './pendingBid';
 
 type DetailView = { status: 'loading' | 'invalid-id' | 'missing' | 'failed' } | {
   status: 'ready';
-  auction: AuctionDetail;
+  auction: PublicAuctionDetail;
   refresh: 'idle' | 'loading' | 'failed';
 };
 
 const biddingBoundaryRetryMs = 5_000;
+const optionPercent = new Intl.NumberFormat('ko-KR', { style: 'percent', maximumFractionDigits: 2 });
 
 function marketHref() {
   const params = new URLSearchParams(window.location.search);
-  return params.has('q') || params.has('phase') ? `/market?${filterParams(readFilters())}` : '/market';
+  const filters = readFilters(window.location.search);
+  return params.has('q') || params.has('phase') || hasSpecFilters(filters.spec)
+    ? `/market?${filterParams(filters)}` : '/market';
+}
+
+function AuctionItemSpec({ spec }: { spec: DetailedItemSpec }) {
+  return (
+    <section className="arsenal-spec-panel" aria-labelledby="auction-spec-heading">
+      <h2 id="auction-spec-heading">아이템 강화·옵션</h2>
+      <dl>
+        <div><dt>강화 단계</dt><dd className="arsenal-enhancement">+{spec.enhancementLevel}</dd></div>
+        {spec.options.length === 0 && <div><dt>옵션</dt><dd>옵션 없음</dd></div>}
+        {spec.options.map(option => (
+          <div key={option.code}>
+            <dt>{option.name}</dt>
+            <dd>{option.unit === 'BASIS_POINTS'
+              ? optionPercent.format(option.value / 10_000) : `${goldFormat.format(option.value)}점`}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
 }
 
 function DisplayTime({ value }: { value: string }) {
@@ -260,6 +282,7 @@ export function AuctionDetailPage({ routeId }: { routeId: string }) {
         {showRefresh && refresh !== 'failed' && (
           <button type="button" disabled={refresh === 'loading'} onClick={() => void load()}>상태 새로고침</button>
         )}
+        {auction?.itemSpec && <AuctionItemSpec spec={auction.itemSpec} />}
         {auction && <AuctionTimingFacts auction={auction} />}
       </div>
     </main>

@@ -1,4 +1,4 @@
-import { phases, type Phase } from './auctionQuery';
+import { filterParams, phases, readFilters, type Phase } from './auctionQuery';
 
 export const myBidsPath = '/account/bids';
 export const inventoryPath = '/account/inventory';
@@ -27,12 +27,15 @@ function detailReturnPath(path: string) {
   const auctionId = routeId === undefined ? null : readAuctionId(routeId);
   if (auctionId === null) return null;
 
-  const source = new URLSearchParams(queryStart < 0 ? '' : path.slice(queryStart + 1));
+  const query = queryStart < 0 ? '' : path.slice(queryStart + 1);
+  const criteria = readFilters(query);
   const filters = new URLSearchParams();
-  for (const key of ['q', 'phase']) {
-    const value = source.get(key);
-    if (value !== null) filters.set(key, value);
-  }
+  if (criteria.q) filters.set('q', criteria.q);
+  const applied = filterParams(criteria);
+  applied.delete('q');
+  if (!new URLSearchParams(query).has('phase')) applied.delete('phase');
+  // 목록과 같은 직렬화를 사용해 반복 옵션은 보존하고 커서와 미지원 키는 제외한다.
+  applied.forEach((value, key) => filters.append(key, value));
   const search = filters.toString();
   return `/market/${auctionId}${search ? `?${search}` : ''}`;
 }

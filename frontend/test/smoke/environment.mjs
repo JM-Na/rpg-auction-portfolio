@@ -156,6 +156,34 @@ async function startSpring(resources, signal, databasePort, password) {
 
 export function auctionFixtures(query) {
   return {
+    async prepareItemSpecSearch({ sellerId, itemId }) {
+      assertTestIds(sellerId, itemId);
+      // 이 실행에서 가입한 판매자의 아이템에만 사양을 준비한다. 경매와 스냅샷은 실제 등록 API가 만든다.
+      const sql = `WITH first_item AS (
+          UPDATE item_instances SET enhancement_level = 4
+          WHERE id = ${itemId} AND owner_member_id = ${sellerId} AND enhancement_level = 0
+            AND NOT EXISTS (SELECT 1 FROM auctions WHERE item_id = ${itemId})
+          RETURNING id, item_definition_id, owner_member_id, enhancement_level
+        ), other_items AS (
+          INSERT INTO item_instances (item_definition_id, owner_member_id, enhancement_level)
+          SELECT item_definition_id, owner_member_id, CASE WHEN n <= 20 THEN 5 WHEN n = 21 THEN 4 ELSE 0 END
+          FROM first_item CROSS JOIN generate_series(1, 22) AS n
+          ORDER BY n
+          RETURNING id, enhancement_level
+        ), items AS (
+          SELECT id, enhancement_level, true AS first FROM first_item
+          UNION ALL SELECT id, enhancement_level, false FROM other_items
+        ), add_options AS (
+          INSERT INTO item_instance_options (item_id, option_code, value)
+          SELECT id, 'ATTACK_POWER', CASE WHEN enhancement_level = 4 THEN 10 ELSE 20 END
+          FROM items WHERE enhancement_level > 0
+          UNION ALL
+          SELECT id, 'CRITICAL_RATE', CASE WHEN first THEN 250 ELSE 300 END
+          FROM items WHERE first OR enhancement_level = 5
+        )
+        SELECT COALESCE(json_agg(id::text ORDER BY id), '[]'::json) FROM items`;
+      return JSON.parse(await query(sql));
+    },
     async openAuction({ auctionId, sellerId, itemId }) {
       assertTestIds(auctionId, sellerId, itemId);
       // 등록 유예 5분을 기다리는 대신 이 실행에서 등록한 경매의 시각만 조정한다.

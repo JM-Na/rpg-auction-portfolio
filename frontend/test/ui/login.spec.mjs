@@ -64,12 +64,16 @@ test('검색 조건이 있는 상세로 복귀하고 새 세션의 토큰과 로
     walletCookies.push(cookie);
     return cookie === 'SESSION=member' ? route.fulfill({ json: wallet }) : problem(route, 401, 'AUTH_REQUIRED');
   });
-  const target = `${detailPath}?q=${encodeURIComponent('연습검')}&phase=SOLD`;
-  await page.goto(target);
+  const criteria = new URLSearchParams({ q: '연습검', phase: 'SOLD', minEnhancement: '0', maxEnhancement: '15',
+    hasOptions: 'true' });
+  criteria.append('option', 'ATTACK_POWER:10');
+  criteria.append('option', 'CRITICAL_RATE:250');
+  const target = `${detailPath}?${criteria}`;
+  await page.goto(target + '&cursor=old-page&unexpected=ignored');
   await page.getByRole('link', { name: '로그인', exact: true }).click();
   const returnTo = new URL(new URL(page.url()).searchParams.get('returnTo'), page.url());
   expect(returnTo.pathname).toBe(detailPath);
-  expect(Object.fromEntries(returnTo.searchParams)).toEqual({ q: '연습검', phase: 'SOLD' });
+  expect([...returnTo.searchParams]).toEqual([...criteria]);
 
   await fillCredentials(page);
   await loginButton(page).click();
@@ -85,7 +89,14 @@ test('검색 조건이 있는 상세로 복귀하고 새 세션의 토큰과 로
   expect(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie])).toEqual([0, 0, '']);
   await page.getByRole('link', { name: '목록으로' }).click();
   await expect(page.getByRole('searchbox')).toHaveValue('연습검');
-  await expect(page.getByRole('combobox')).toHaveValue('SOLD');
+  await expect(page.getByRole('combobox', { name: '경매 단계' })).toHaveValue('SOLD');
+  await expect(page.getByLabel('최소 강화')).toHaveValue('0');
+  await expect(page.getByLabel('최대 강화')).toHaveValue('15');
+  await expect(page.getByLabel('옵션 유무')).toHaveValue('true');
+  await expect(page.getByLabel('공격력 최소값 (점)')).toHaveValue('10');
+  await expect(page.getByLabel('치명타 확률 최소값 (bp)')).toHaveValue('250');
+  expect(new URL(page.url()).searchParams.getAll('option')).toEqual(criteria.getAll('option'));
+  expect(new URL(page.url()).searchParams.has('cursor')).toBe(false);
 });
 
 test('누락되거나 허용하지 않는 복귀 주소에서 로그인하면 기본 목록으로 간다', async ({ page, context }) => {

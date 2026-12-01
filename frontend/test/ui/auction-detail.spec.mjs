@@ -16,7 +16,8 @@ function auction(overrides = {}) {
   return {
     auctionId: id, itemId: '2', itemName: '새벽길 연습검', phase: 'WAITING',
     startingBidGold: 300, highestBidGold: null,
-    listedAt: '2026-11-24T10:00:00Z', startsAt, endsAt, finalizedAt: null, ...overrides,
+    listedAt: '2026-11-24T10:00:00Z', startsAt, endsAt, finalizedAt: null,
+    itemSpec: { enhancementLevel: 0, optionCount: 0, options: [] }, ...overrides,
   };
 }
 
@@ -32,28 +33,39 @@ async function openAt(page, path = detailPath) {
 }
 
 test('목록 두 번째 페이지의 상세로 이동하고 같은 조건의 첫 페이지로 돌아온다', async ({ page }) => {
+  const applied = new URLSearchParams({ phase: 'WAITING', q: '연습검', minEnhancement: '4', maxEnhancement: '8' });
+  applied.append('option', 'ATTACK_POWER:10');
+  applied.append('option', 'CRITICAL_RATE:250');
+  const matching = auction({ itemSpec: { enhancementLevel: 4, optionCount: 2, options: [
+    { code: 'ATTACK_POWER', name: '공격력', unit: 'POINTS', value: 10 },
+    { code: 'CRITICAL_RATE', name: '치명타 확률', unit: 'BASIS_POINTS', value: 251 },
+  ] } });
   const listRequests = [];
   await page.route(/\/auctions\?/, route => {
-    const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+    const query = new URL(route.request().url()).searchParams;
     listRequests.push(query);
-    const item = query.cursor ? auction() : auction({ auctionId: '1', itemName: '첫 페이지 연습검' });
-    return route.fulfill({ json: { items: [item], nextCursor: query.cursor ? null : 'page-2' } });
+    const item = query.has('cursor') ? matching : { ...matching, auctionId: '1', itemName: '첫 페이지 연습검' };
+    return route.fulfill({ json: { items: [item], nextCursor: query.has('cursor') ? null : 'page-2' } });
   });
   const detailRequests = [];
   await page.route('**/auctions/*', route => {
     const url = new URL(route.request().url());
     detailRequests.push(url.pathname + url.search);
-    return route.fulfill({ json: auction() });
+    return route.fulfill({ json: matching });
   });
 
-  await openAt(page, '/market?q=%EC%97%B0%EC%8A%B5%EA%B2%80&phase=WAITING');
+  await openAt(page, `/market?${applied}`);
   await page.getByRole('button', { name: '더 보기' }).click();
-  expect(listRequests.at(-1)).toEqual({ q: '연습검', phase: 'WAITING', cursor: 'page-2' });
+  expect(listRequests.at(-1).toString()).toBe(applied.toString() + '&cursor=page-2');
   await page.getByRole('searchbox').fill('아직 제출하지 않은 검색어');
+  await page.getByLabel('최소 강화').fill('8');
   await page.getByRole('link', { name: '새벽길 연습검' }).click();
   await expect(page.getByRole('heading', { name: '새벽길 연습검' })).toBeVisible();
   expect(new URL(page.url()).pathname).toBe(detailPath);
-  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ q: '연습검', phase: 'WAITING' });
+  expect(new URL(page.url()).searchParams.toString()).toBe(applied.toString());
+  await expect(fact(page, '강화 단계')).toHaveText('+4');
+  await expect(fact(page, '공격력')).toHaveText('10점');
+  await expect(fact(page, '치명타 확률')).toHaveText('2.51%');
 
   await page.reload();
   await expect(page.getByRole('heading', { name: '새벽길 연습검' })).toBeVisible();
@@ -63,9 +75,11 @@ test('목록 두 번째 페이지의 상세로 이동하고 같은 조건의 첫
   await page.getByRole('link', { name: '목록으로' }).click();
   await expect(page.getByRole('heading', { name: '첫 페이지 연습검' })).toBeVisible();
   await expect(page.getByRole('link', { name: '새벽길 연습검' })).toHaveCount(0);
-  await expect(page.getByRole('combobox')).toHaveValue('WAITING');
+  await expect(page.getByRole('combobox', { name: '경매 단계' })).toHaveValue('WAITING');
   await expect(page.getByRole('searchbox')).toHaveValue('연습검');
-  expect(listRequests.at(-1)).toEqual({ q: '연습검', phase: 'WAITING' });
+  await expect(page.getByLabel('최소 강화')).toHaveValue('4');
+  await expect(page.getByLabel('치명타 확률 최소값 (bp)')).toHaveValue('250');
+  expect(listRequests.at(-1).toString()).toBe(applied.toString());
 
   await page.getByRole('button', { name: '더 보기' }).click();
   await page.getByRole('link', { name: '새벽길 연습검' }).click();
@@ -73,7 +87,7 @@ test('목록 두 번째 페이지의 상세로 이동하고 같은 조건의 첫
   await page.goBack();
   await expect(page.getByRole('link', { name: '새벽길 연습검' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '첫 페이지 연습검' })).toBeVisible();
-  expect(listRequests.at(-1)).toEqual({ q: '연습검', phase: 'WAITING' });
+  expect(listRequests.at(-1).toString()).toBe(applied.toString());
 });
 
 const phaseCases = [
@@ -95,6 +109,8 @@ for (const { label, ...fields } of phaseCases) {
     await expect(page.getByRole('link', { name: '목록으로' })).toHaveAttribute('href', '/market');
     await expect(fact(page, '경매 단계')).toHaveText(label);
     await expect(fact(page, '시작가')).toHaveText('300 Gold');
+    await expect(fact(page, '강화 단계')).toHaveText('+0');
+    await expect(fact(page, '옵션')).toHaveText('옵션 없음');
     await expect(fact(page, fields.phase === 'SOLD' ? '낙찰가' : '최고가'))
       .toHaveText(item.highestBidGold === null ? '아직 입찰 없음' : '1,500 Gold');
     await expect(fact(page, '등록 시각').locator('time')).toHaveAttribute('datetime', item.listedAt);
