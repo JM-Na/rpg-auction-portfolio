@@ -206,9 +206,9 @@ Playwright는 `npm --prefix frontend run check`의 UI 검사에 포함한다. �
 
 ## 릴리스 후보 HTTPS 검증
 
-1. 대상 전체 SHA의 정적 프론트와 Spring JAR를 같은 비공개 HTTPS 출처에 배포한다. 백엔드 CI, Frontend CI, Web smoke와 해당 경로의 Staging HTTPS 결과를 기록한다. [스테이징 기동·검사](staging-deployment.md#스테이징-https-검사)
+1. 대상 전체 SHA의 정적 프론트와 Spring JAR를 같은 격리 HTTPS 출처에서 실행한다. 백엔드 CI, 프론트 전체 검사, Web smoke와 해당 경로의 Staging HTTPS 결과를 기록한다. [스테이징 기동·검사](staging-deployment.md#스테이징-https-검사)
 2. 판매자와 입찰자에 독립된 브라우저 세션을 사용한다. 판매자가 등록한 경매를 찾고, 상세에서 로그인한 뒤 같은 조건으로 복귀해 입찰한다. 마감 후 자동 정산을 실제 서비스에서 확인한다. 양쪽 거래 내역, 가용·예약·총 Gold, 이전과 같은 아이템 ID의 최종 소유권을 대조한다.
-3. 데스크톱과 모바일에서 검색·상세·입찰·결과 조회를 확인한다. 모바일에서는 실제 키보드를 열고 오류 설명과 제출·닫기에 접근할 수 있는지 확인한다. 브라우저 이름·버전, 화면 너비·높이, 시험 결과를 적는다.
+3. 검증 범위에 해당하는 기기에서 검색·상세·입찰·결과 조회를 확인한다. 브라우저 이름·버전, 화면 너비·높이, 시험 결과를 적는다. #137의 후보 검증 범위는 PC 웹이다.
 4. Spring 재시작 후 로그인과 본인 조회를 반복한다. 스키마 변경이 있는 경우 같은 PostgreSQL 볼륨에서 이전 앱 복귀를 확인하고 선행 운영 점검 결과와 함께 릴리스 판단을 기록한다. [릴리스 전환·복귀](staging-deployment.md#릴리스-전환과-복귀)
 
-결과는 #137에 대상 SHA, 비공개 스테이징, 브라우저·화면 크기, 시나리오별 결과, CI 및 롤백·복구 검증 기록 링크, 남은 결함과 배포 판단을 남긴다. [통합 QA 이슈 #137](https://github.com/JM-Na/rpg-auction/issues/137)
+#137에 대상 SHA, 검증 환경, 브라우저·화면 크기, 시나리오와 CI 결과, 대사·복구·복귀 판정을 남겼다. 실제 호스트의 HTTPS 접속과 릴리스 전환은 첫 배포에서 확인한다. [통합 QA 이슈 #137](https://github.com/JM-Na/rpg-auction/issues/137) · [첫 릴리스 후보 HTTPS 통합 QA](release-candidate-https-qa.md) · [첫 실제 배포 체크리스트](staging-deployment.md#첫-실제-배포-체크리스트)

@@ -13,6 +13,14 @@
 
 루프백과 SSH 접근으로 가입·CSRF 발급 경로를 함께 제한한다. Nginx는 연결 출처별로 `/auth/csrf`를 분당 30건, `/members`를 분당 10건으로 제한하고 초과하면 `429`와 `Retry-After`를 반환한다. 단일 호스트의 터널을 공유하는 클라이언트가 동일 출처로 관측되면 제한도 공유한다. HTTPS 세션 쿠키의 `Secure`, `HttpOnly`, `SameSite=Lax` 속성을 검증한다. [Nginx 구성](../deploy/staging/nginx.conf) · [회원 인증과 첫 배포 기준](member-auth-design.md#가입-접근과-자원-한도)
 
+## 첫 실제 배포 체크리스트
+
+`5b13454`의 격리 PC 웹 HTTPS QA 결과를 첫 배포의 검증 근거로 사용한다. 아래 항목은 실제 Linux 호스트에서 확인한다. [후보 QA #137](https://github.com/JM-Na/rpg-auction/issues/137)
+
+- [ ] **HTTPS 인증서** 실제 접속 이름이 인증서 SAN에 포함되는지 확인한다. PC 브라우저에서 신뢰 체인과 유효기간을 확인하고 인증서 경고 없이 화면과 API에 접속한다.
+- [ ] **접속 경로** 승인된 SSH 계정과 호스트 키 지문을 확인한다. 필요한 VPN 또는 점프 호스트를 거쳐 PC의 루프백 터널로 접속하고, 서버의 HTTPS 포트가 루프백에만 게시되는지 확인한다. [연결과 저장소](#연결과-저장소)
+- [ ] **릴리스 적용·전환** 배포 SHA와 실제 호스트의 JAR·정적 파일 체크섬을 대조한다. 기존 릴리스가 있으면 현재 SHA와 DB 볼륨을 기록하고 완료 백업을 확인한 뒤 같은 볼륨에서 `app`·`web`을 전환한다. 적용 뒤 PC에서 HTTPS 재로그인과 기존 거래·Gold·아이템 조회를 확인한다. [릴리스 전환과 복귀](#릴리스-전환과-복귀)
+
 ## 첫 실행
 
 배포할 커밋을 체크아웃한 깨끗한 작업 트리의 루트에서 실행한다. Java 21, [고정한 Node.js](../frontend/.node-version), Docker Engine 28 이상과 Compose, OpenSSL을 준비한다. 두 빌드가 끝나면 같은 커밋의 `app.jar`와 `web/`을 SHA별 릴리스 디렉터리로 이동한다. 원격 호스트에서는 준비된 릴리스, 인증서와 프로젝트 파일을 권한 있는 경로에 놓고 같은 Compose 설정을 사용한다. [Docker 루프백 포트 게시](https://docs.docker.com/engine/network/port-publishing/#publishing-ports)
