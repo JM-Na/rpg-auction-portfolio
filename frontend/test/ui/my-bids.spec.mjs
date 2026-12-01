@@ -36,9 +36,35 @@ test('문자열 경매 ID와 승인 정보를 표시하고 해당 경매 상세�
   await expect(record).toContainText('1,500 Gold');
   await expect(record.locator('time')).toHaveAttribute('datetime', recent.acceptedAt);
   await expect(record.locator('time')).not.toBeEmpty();
+  await expect(record.locator('[data-bid-status]')).toHaveCount(0);
   await record.getByRole('link', { name: `경매 ${recent.auctionId} 상세` }).click();
   await expect(page).toHaveURL(`/market/${recent.auctionId}`);
   await expect(page.getByRole('heading', { name: '새벽길 연습검' })).toBeVisible();
+});
+
+test('같은 경매의 승인 행마다 결과를 표시하고 다시 조회하면 배지를 갱신한다', async ({ page }) => {
+  const statuses = ['LEADING', 'OUTBID', 'PENDING_SETTLEMENT', 'WON', 'LOST', 'FUTURE_STATUS'];
+  const items = statuses.map((bidStatus, index) => ({
+    ...recent, auctionId: [recent.auctionId, recent.auctionId, '82', '81', '81', '80'][index],
+    bidId: String(91 - index), amount: 1500 - index * 100, bidStatus,
+  }));
+  await page.route(api, route => sendPage(route, items));
+  await page.goto(path);
+  const rows = page.getByRole('list', { name: '입찰 기록' }).getByRole('listitem');
+  await expect(rows).toHaveCount(6);
+  await expect(rows.locator('[data-bid-status]')).toHaveText([
+    '입찰 결과 · 최고 입찰 중', '입찰 결과 · 추월', '입찰 결과 · 정산 대기', '입찰 결과 · 낙찰', '입찰 결과 · 미낙찰',
+  ]);
+  await expect(rows.nth(0)).toContainText('1,500 Gold');
+  await expect(rows.nth(1)).toContainText('1,400 Gold');
+  await expect(rows.last().locator('[data-bid-status]')).toHaveCount(0);
+  await expect(rows.last().getByRole('link', { name: /상세/ })).toBeVisible();
+
+  items[0] = { ...items[0], bidStatus: 'WON' };
+  items[1] = { ...items[1], bidStatus: 'LOST' };
+  await page.reload();
+  await expect(rows.first().locator('[data-bid-status]')).toHaveText('입찰 결과 · 낙찰');
+  await expect(rows.nth(1).locator('[data-bid-status]')).toHaveText('입찰 결과 · 미낙찰');
 });
 
 test('서버 커서를 그대로 보내고 중복 클릭에는 다음 페이지를 한 번만 추가한다', async ({ page }) => {
@@ -46,9 +72,9 @@ test('서버 커서를 그대로 보내고 중복 클릭에는 다음 페이지�
   const nextPage = Promise.withResolvers();
   await page.route(api, async route => {
     requests.push(query(route));
-    if (!query(route)) return sendPage(route, [recent], cursor);
+    if (!query(route)) return sendPage(route, [{ ...recent, bidStatus: 'LEADING' }], cursor);
     await nextPage.promise;
-    return sendPage(route, [earlier]);
+    return sendPage(route, [{ ...earlier, bidStatus: 'OUTBID' }]);
   });
   await page.goto(path);
   const more = page.getByRole('button', { name: '더 보기' });
@@ -63,6 +89,8 @@ test('서버 커서를 그대로 보내고 중복 클릭에는 다음 페이지�
   await expect(page.getByRole('listitem').getByRole('heading')).toHaveText([
     `경매 #${recent.auctionId}`, `경매 #${earlier.auctionId}`,
   ]);
+  await expect(page.getByRole('listitem').locator('[data-bid-status]'))
+    .toHaveText(['입찰 결과 · 최고 입찰 중', '입찰 결과 · 추월']);
   await expect(more).toHaveCount(0);
   expect(requests).toEqual(['', `?cursor=${cursor}`]);
   await page.reload();

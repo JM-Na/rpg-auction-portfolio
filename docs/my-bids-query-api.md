@@ -2,6 +2,8 @@
 
 [이슈 #28](https://github.com/JM-Na/rpg-auction/issues/28)에서 다룬다. 로그인한 회원이 승인된 본인 입찰을 최신순으로 찾아 기존 상세 URI를 열 수 있게 한다. [입찰 상세 조회 계약](bid-detail-query-api.md)
 
+개인별 거래 결과는 [#138의 설계](my-bids-result-design.md)에서 각 입찰 건의 조회 시점 상태로 확정했다.
+
 ## 요청
 
 `GET /me/bids`는 유효한 로그인 세션 쿠키를 요구한다. Spring Security가 입력 검증보다 먼저 인증을 확인한다. 요청 본문과 CSRF 토큰은 사용하지 않는다.
@@ -23,18 +25,33 @@
 | `auctionId` | 문자열 | 양의 BIGINT 경매 ID |
 | `amount` | JSON 정수 | 승인된 Gold 금액. 1~10억 |
 | `acceptedAt` | 문자열 | `bids.accepted_at`에 저장한 승인 시각. ISO 8601 UTC |
+| `bidStatus` | 문자열 | 해당 입찰 건의 현재 상태. `LEADING`, `OUTBID`, `PENDING_SETTLEMENT`, `WON`, `LOST` 중 하나 |
 
 ```json
 {
   "memberId": "42",
   "items": [
-    {"bidId":"104","auctionId":"72","amount":500,"acceptedAt":"2026-11-21T05:00:00.123456Z"}
+    {"bidId":"104","auctionId":"72","amount":500,"acceptedAt":"2026-11-21T05:00:00.123456Z","bidStatus":"LEADING"}
   ],
   "nextCursor": null
 }
 ```
 
-개별 `items` 항목은 표의 네 필드로 구성되며 각 값은 `GET /auctions/{auctionId}/bids/{bidId}` 응답과 일치한다. 조회 URL은 경매 ID와 입찰 ID로 구성한다. 승인된 입찰 행을 반환하며, 같은 POST의 멱등 재요청은 기존 승인 기록을 재사용한다. 이미 최고가에서 밀렸거나 경매가 정산된 입찰도 포함한다.
+기존 승인 필드 네 개는 `GET /auctions/{auctionId}/bids/{bidId}`의 값과 일치한다. 조회 URL은 경매 ID와 입찰 ID로 구성한다. 같은 POST의 멱등 재요청은 기존 승인 기록을 재사용한다. 이미 최고가에서 밀렸거나 경매가 정산된 입찰도 포함한다.
+
+### 입찰 건별 판정
+
+하나의 SQL에서 조회한 `statement_timestamp()`, 경매 상태, `current_bid_id`를 사용한다. 비교 대상은 회원 ID와 별개인 각 행의 `bidId`다. [상태 전이와 재입찰 예시](my-bids-result-design.md#같은-경매에-여러-번-입찰한-경우)
+
+| `bidStatus` | 판정 |
+| --- | --- |
+| `LEADING` | 입찰 가능 시간에 `OPEN`이고 해당 행이 최고 입찰 |
+| `OUTBID` | `OPEN`이고 다른 행이 최고 입찰. 마감 후 정산 전에도 적용 |
+| `PENDING_SETTLEMENT` | `OPEN`인 경매가 마감 시각에 도달했고 해당 행이 최고 입찰 |
+| `WON` | 정산 커밋으로 `CLOSED`가 됐고 해당 행이 보존된 최고 입찰 |
+| `LOST` | 정산 커밋으로 `CLOSED`가 됐고 다른 행이 보존된 최고 입찰 |
+
+정산이 커밋되기 전에는 `OPEN`의 결과를 사용한다. 승인 행이 있는데 최고 입찰 참조가 비어 있거나 입찰 시작 전·취소 상태라면 데이터 불일치로 기록하고 `500 BID_LIST_FAILED`를 반환한다.
 
 ## 정렬과 커서
 
@@ -49,11 +66,11 @@
 
 ## 본인 필터와 인덱스
 
-세션 Principal에서 양의 BIGINT 내부 회원 ID를 읽고, 모든 페이지의 단일 R2DBC 조회에 `bids.bidder_id = :memberId`를 적용한다. 쿼리 파라미터, 헤더, 커서로 조회할 회원을 지정할 수 없다. 다른 회원의 커서를 사용해도 그 시각·ID는 자기 입찰 목록의 위치에만 적용된다. 조회는 `bids`에서 끝나며 행 잠금이나 쓰기를 수행하지 않는다.
+세션 Principal에서 양의 BIGINT 내부 회원 ID를 읽고, 모든 페이지의 단일 R2DBC 조회에 `bids.bidder_id = :memberId`를 적용한다. 쿼리 파라미터, 헤더, 커서로 조회할 회원을 지정할 수 없다. 다른 회원의 커서를 사용해도 그 시각·ID는 자기 입찰 목록의 위치에만 적용된다. 본인 입찰 페이지를 먼저 자르고 경매 PK로 상태 판정에 필요한 값을 읽는다. 전체 조회는 행 잠금 없이 진행하며, 응답에는 다른 입찰 ID나 회원 ID를 담지 않는다.
 
 기존 `(auction_id, bidder_id, id)` 유일 인덱스는 경매 ID가 앞에 있다. 회원별 최신순 조회는 Flyway V5의 `bids_bidder_accepted_at_id_idx (bidder_id, accepted_at DESC, id DESC)`를 사용한다. 본인 조건과 정렬·커서 범위를 한 인덱스로 처리할 수 있고, 입찰 INSERT에는 인덱스 갱신 비용이 추가된다. [입찰 DB 설계](bidding-db-design.md)
 
-PostgreSQL 17에서 회원 200명과 입찰 50,000건을 준비하고 `ANALYZE bids`를 실행한 뒤, 실제 페이지 SQL을 `EXPLAIN (ANALYZE, BUFFERS)`로 확인했다. 첫 페이지와 후속 페이지 모두 `Limit → Index Scan`으로 실행됐고 별도 정렬 단계가 없었다. 첫 페이지의 인덱스 조건은 회원 ID이며, 후속 페이지에는 `(accepted_at, id)` 커서 범위가 추가됐다.
+PostgreSQL 17에 입찰자 200명, 경매 250건, 입찰 50,000건을 준비해 `ANALYZE`와 `EXPLAIN (ANALYZE, BUFFERS)`를 실행했다. 첫 페이지와 후속 페이지 모두 `bids_bidder_accepted_at_id_idx`로 21행을 읽고 `auctions_pkey`로 행마다 경매 한 건을 조회했다. 후속 페이지는 `(accepted_at, id)`의 커서 범위도 인덱스 조건에 포함했다. 두 계획 모두 별도 정렬이 없었다.
 
 ## 오류 응답
 
@@ -74,4 +91,5 @@ PostgreSQL 17에서 회원 200명과 입찰 50,000건을 준비하고 `ANALYZE b
 - 승인 시각이 같은 입찰과 마이크로초만 다른 입찰을 준비한다. 페이지 경계에서 숫자 ID와 시각의 순서를 확인하고, 동일 데이터의 연속 페이지에서 중복·누락이 없는지 검사한다.
 - 빈 목록, 기본·최대 페이지 크기, 잘못된 커서, 다른 API의 커서를 검증한다. 마지막 페이지에는 다음 커서가 없는지 확인한다.
 - 최초 입찰과 멱등 재요청이 한 항목으로 조회되고, 기존 상세의 네 응답 필드와 일치하는지 확인한다. 새 최고 입찰과 정산 후에도 승인 기록을 읽을 수 있는지 검증한다.
+- 추월·재입찰·정산에서 같은 경매의 두 승인 행이 다른 상태를 갖는지 확인한다. 최고 입찰은 마감 경계부터 정산 대기이며, 이전 커서로 조회해도 동일 입찰 행의 최신 상태를 반환한다.
 - HTTP 테스트에서 성공·오류 캐시 헤더, 일반 조회 실패 응답, 5초 타임아웃과 재시도 헤더를 확인한다.

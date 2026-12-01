@@ -16,6 +16,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 import com.example.rpgauction.bidding.query.MyBidsQueryStore.Bid;
+import com.example.rpgauction.bidding.query.MyBidsQueryStore.BidStatus;
 import com.example.rpgauction.bidding.query.MyBidsQueryStore.Position;
 import com.example.rpgauction.web.AuctionHttp;
 import org.slf4j.Logger;
@@ -108,7 +109,7 @@ class MyBidsQueryController {
         String next = rows.size() > size
                 ? encodeCursor(new Position(visible.getLast().acceptedAt(), visible.getLast().id())) : null;
         return new Page(Long.toString(memberId), visible.stream().map(bid -> new Item(Long.toString(bid.id()),
-                Long.toString(bid.auctionId()), bid.amount(), bid.acceptedAt())).toList(), next);
+                Long.toString(bid.auctionId()), bid.amount(), bid.acceptedAt(), bid.bidStatus())).toList(), next);
     }
 
     private static String encodeCursor(Position position) {
@@ -155,7 +156,7 @@ class MyBidsQueryController {
                 .body(response.getBody());
     }
 
-    private record Item(String bidId, String auctionId, long amount, Instant acceptedAt) {
+    private record Item(String bidId, String auctionId, long amount, Instant acceptedAt, BidStatus bidStatus) {
     }
 
     private record Page(String memberId, List<Item> items, String nextCursor) {

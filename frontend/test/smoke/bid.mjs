@@ -20,6 +20,22 @@ async function assertWalletView(page, memberId, availableGold, reservedGold) {
   await expect(page.getByLabel('Gold 잔액').locator('dd')).toHaveText(displayed);
 }
 
+async function verifyBidResults(page, memberId, expected) {
+  const [response] = await Promise.all([
+    page.waitForResponse(reply => matchesResponse(reply, 'GET', '/me/bids')),
+    page.goto('/account/bids'),
+  ]);
+  const { items, ...pageFields } = await readJson(response, 200, '브라우저 입찰 결과 조회');
+  assert.deepEqual(pageFields, { memberId, nextCursor: null });
+  assert.deepEqual(items, expected.map(([receipt, bidStatus]) => {
+    const { bidId, auctionId, amount, acceptedAt } = receipt;
+    return { bidId, auctionId, amount, acceptedAt, bidStatus };
+  }));
+  const rows = page.getByRole('list', { name: '입찰 기록' }).getByRole('listitem');
+  await expect(rows).toHaveCount(expected.length);
+  await expect(rows.locator('[data-bid-status]')).toHaveText(expected.map(([, , label]) => `입찰 결과 · ${label}`));
+}
+
 async function verifyRebidAfterOutbid(browser, environment) {
   const auction = await openAuctionForSmoke(browser, environment, 'smoke_rebid_seller', '스모크 재입찰 판매자', 200);
   const { auctionId } = auction;
@@ -33,6 +49,8 @@ async function verifyRebidAfterOutbid(browser, environment) {
     const first = { page, ...await signUp(page, 'smoke_rebid_first', '스모크 재입찰 첫 입찰자') };
     const second = { page: secondPage, ...await signUp(secondPage, 'smoke_rebid_second', '스모크 재입찰 두 번째 입찰자') };
     const original = await verifyBid(first, auction, 200);
+    const firstHistory = await firstContext.newPage();
+    await verifyBidResults(firstHistory, first.memberId, [[original, 'LEADING', '최고 입찰 중']]);
     const open = page.getByRole('button', { name: '입찰하기', exact: true });
     const dialog = page.getByRole('dialog', { name: '입찰하기' });
 
@@ -46,7 +64,8 @@ async function verifyRebidAfterOutbid(browser, environment) {
     await expect(dialog.getByRole('button', { name: '입찰 제출' })).toBeDisabled();
     await dialog.getByRole('button', { name: '닫기' }).click();
 
-    await verifyBid(second, auction, 300);
+    const competing = await verifyBid(second, auction, 300);
+    await verifyBidResults(firstHistory, first.memberId, [[original, 'OUTBID', '추월']]);
     const highestBid = page.locator('dl > div').filter({ has: page.getByText('최고가', { exact: true }) });
     await expect(highestBid.getByText('200 Gold', { exact: true })).toBeVisible();
     await open.click();
@@ -61,17 +80,28 @@ async function verifyRebidAfterOutbid(browser, environment) {
     await assertWallet(page, first.memberId, 699, 301);
     await assertWallet(secondPage, second.memberId, initialGold, 0);
 
-    await environment.expireAuction({ ...auction, bidId: rebid.bidId, bidderId: first.memberId });
+    await verifyBidResults(firstHistory, first.memberId, [
+      [rebid, 'LEADING', '최고 입찰 중'], [original, 'OUTBID', '추월'],
+    ]);
+    // 정산의 지갑 갱신만 잠시 막아 마감 직후에도 브라우저가 커밋 전 상태를 읽게 한다.
+    await environment.withWalletLock(first.memberId, async () => {
+      await environment.expireAuction({ ...auction, bidId: rebid.bidId, bidderId: first.memberId });
+      await verifyBidResults(firstHistory, first.memberId, [
+        [rebid, 'PENDING_SETTLEMENT', '정산 대기'], [original, 'OUTBID', '추월'],
+      ]);
+    });
     await waitForSettlement(page, auctionId, 'SOLD');
     await expect(page.locator('[data-phase="BIDDING"]')).toBeVisible();
     await open.click();
     await expect(page.locator('[data-phase="SOLD"]')).toBeVisible();
     await expect(open).toHaveCount(0);
     await expect(dialog).toHaveCount(0);
-    const { items } = await requestJson(page.request, 'GET', '/me/bids', 200);
-    assert.deepEqual(items.map(({ bidId, amount }) => ({ bidId, amount })), [
-      { bidId: rebid.bidId, amount: 301 }, { bidId: original.bidId, amount: 200 },
+    await verifyBidResults(firstHistory, first.memberId, [
+      [rebid, 'WON', '낙찰'], [original, 'LOST', '미낙찰'],
     ]);
+    await verifyBidResults(secondPage, second.memberId, [[competing, 'LOST', '미낙찰']]);
+    await assertWallet(page, first.memberId, 699, 0);
+    assert.equal(await environment.readItemOwner(auction.itemId), first.memberId);
   } finally {
     await Promise.all([firstContext.close(), secondContext.close()]);
   }
@@ -378,7 +408,9 @@ async function verifyReplayedCreation(page, path, submit, first) {
 
 async function assertSingleBid(page, memberId, { bidId, auctionId, amount, acceptedAt }) {
   const history = await requestJson(page.request, 'GET', '/me/bids', 200);
-  assert.deepEqual(history, { memberId, items: [{ bidId, auctionId, amount, acceptedAt }], nextCursor: null },
+  assert.deepEqual(history, {
+    memberId, items: [{ bidId, auctionId, amount, acceptedAt, bidStatus: 'LEADING' }], nextCursor: null,
+  },
     '원래 승인된 입찰 기록 한 건');
   await assertWallet(page, memberId, initialGold - amount, amount);
 }

@@ -40,6 +40,23 @@
   text-underline-offset: 0.2em;
 }
 
+.account-bid-row .market-phase {
+  display: block;
+  width: fit-content;
+  margin-block: 0.2rem;
+}
+
+.auction-arsenal .account-bid-row [data-bid-status="LEADING"],
+.auction-arsenal .account-bid-row [data-bid-status="WON"] {
+  border-color: #708977;
+  color: #cce7d1;
+}
+
+.auction-arsenal .account-bid-row [data-bid-status="PENDING_SETTLEMENT"] {
+  border-color: #8b7953;
+  color: #eee0aa;
+}
+
 .account-wallet-balances {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) repeat(2, minmax(0, 1fr));

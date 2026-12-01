@@ -5,24 +5,36 @@ import { AccountHistoryNav } from './AccountHistoryNav';
 import { fetchMyBids, type Bid } from './myBidsQuery';
 import { useAccountPage } from './useAccountPage';
 
+const bidStatusLabels = new Map([
+  ['LEADING', '최고 입찰 중'],
+  ['OUTBID', '추월'],
+  ['PENDING_SETTLEMENT', '정산 대기'],
+  ['WON', '낙찰'],
+  ['LOST', '미낙찰'],
+]);
+
 function BidResults({ items }: { items: Bid[] }) {
   return (
     <ul className="market-results" aria-label="입찰 기록">
-      {items.map(({ bidId, auctionId, amount, acceptedAt }) => (
-        <li className="market-row account-bid-row" key={bidId}>
-          <div className="market-price">
-            <span>입찰 금액</span>
-            <strong>{goldFormat.format(amount)} <small>Gold</small></strong>
-          </div>
-          <div className="market-item">
-            <h2>경매 #{auctionId}</h2>
-            <a href={`/market/${auctionId}`} aria-label={`경매 ${auctionId} 상세`}>경매 상세</a>
-          </div>
-          <div className="market-time">
-            승인 시각 <time dateTime={acceptedAt}>{timeFormat.format(new Date(acceptedAt))}</time>
-          </div>
-        </li>
-      ))}
+      {items.map(({ bidId, auctionId, amount, acceptedAt, bidStatus }) => {
+        const label = bidStatusLabels.get(bidStatus ?? '');
+        return (
+          <li className="market-row account-bid-row" key={bidId}>
+            <div className="market-price">
+              <span>입찰 금액</span>
+              <strong>{goldFormat.format(amount)} <small>Gold</small></strong>
+            </div>
+            <div className="market-item">
+              <h2>경매 #{auctionId}</h2>
+              {label && <span className="market-phase" data-bid-status={bidStatus}>입찰 결과 · {label}</span>}
+              <a href={`/market/${auctionId}`} aria-label={`경매 ${auctionId} 상세`}>경매 상세</a>
+            </div>
+            <div className="market-time">
+              승인 시각 <time dateTime={acceptedAt}>{timeFormat.format(new Date(acceptedAt))}</time>
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }

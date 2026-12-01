@@ -440,7 +440,7 @@ class MemberLoginIntegrationTest {
                 .expectHeader().valueEquals(HttpHeaders.LOCATION, location)
                 .expectBody(BidReceipt.class).isEqualTo(receipt);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
-        assertSingleListedBid(bidder.session(), bidder.id(), receipt);
+        assertSingleListedBid(bidder.session(), bidder.id(), receipt, "LEADING");
 
         placeBid(other.session(), auction, UUID.randomUUID(), 600);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
@@ -456,7 +456,85 @@ class MemberLoginIntegrationTest {
         setAuctionTime(auction, true);
         assertThat(settlement.settle(auctionId(auction)).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
         assertBidDetail(bidDetail(bidder.session(), location).exchange(), receipt);
-        assertSingleListedBid(bidder.session(), bidder.id(), receipt);
+        assertSingleListedBid(bidder.session(), bidder.id(), receipt, "LOST");
+    }
+
+    /** 실제 승인·재입찰·정산을 거치면서 같은 회원의 두 입찰 행을 개별적으로 판정한다. */
+    @Test
+    void myBidsShowsPerBidStatusAcrossOutbidRebidAndSettlement() {
+        var seller = signedInMember("bidoutcomeseller");
+        var first = signedInMember("bidoutcomefirst");
+        var second = signedInMember("bidoutcomesecond");
+        String auction = register(seller.session(), item(seller.id()));
+        setAuctionTime(auction, false);
+
+        var firstKey = UUID.randomUUID();
+        var original = placeBid(first.session(), auction, firstKey, 500).expectBody(BidReceipt.class).returnResult()
+                .getResponseBody();
+        assertSingleListedBid(first.session(), first.id(), original, "LEADING");
+
+        var competing = placeBid(second.session(), auction, UUID.randomUUID(), 600)
+                .expectBody(BidReceipt.class).returnResult().getResponseBody();
+        assertSingleListedBid(first.session(), first.id(), original, "OUTBID");
+        assertSingleListedBid(second.session(), second.id(), competing, "LEADING");
+        placeBid(first.session(), auction, firstKey, 500).expectBody(BidReceipt.class).isEqualTo(original);
+
+        var rebid = placeBid(first.session(), auction, UUID.randomUUID(), 700)
+                .expectBody(BidReceipt.class).returnResult().getResponseBody();
+        var page = readBidPage(myBids(first.session(), "/me/bids?limit=1").exchange());
+        assertThat(page.items()).containsExactly(listedBid(rebid, "LEADING"));
+        assertThat(page.nextCursor()).isNotBlank();
+        String previousPage = "/me/bids?limit=1&cursor=" + page.nextCursor();
+        assertThat(readBidPage(myBids(first.session(), previousPage).exchange()).items())
+                .containsExactly(listedBid(original, "OUTBID"));
+        assertSingleListedBid(second.session(), second.id(), competing, "OUTBID");
+
+        // 실제 마지막 승인 시각은 입찰 기간 안에 두고 정산 전 단계부터 읽는다.
+        assertThat(db.sql("""
+                UPDATE auctions a SET ends_at = b.accepted_at + interval '1 microsecond'
+                FROM bids b WHERE a.id = :id AND a.current_bid_id = b.id
+                """).bind("id", auctionId(auction)).fetch().rowsUpdated().block(WAIT)).isEqualTo(1L);
+        assertThat(readBidPage(myBids(first.session(), "/me/bids").exchange()).items())
+                .containsExactly(listedBid(rebid, "PENDING_SETTLEMENT"), listedBid(original, "OUTBID"));
+        assertSingleListedBid(second.session(), second.id(), competing, "OUTBID");
+
+        assertThat(settlement.settle(auctionId(auction)).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
+        assertThat(readBidPage(myBids(first.session(), "/me/bids").exchange()).items())
+                .containsExactly(listedBid(rebid, "WON"), listedBid(original, "LOST"));
+        assertThat(readBidPage(myBids(first.session(), previousPage).exchange()).items())
+                .containsExactly(listedBid(original, "LOST"));
+        assertSingleListedBid(second.session(), second.id(), competing, "LOST");
+    }
+
+    /** 승인 기록과 경매의 최고 입찰 참조가 어긋나면 임의의 결과를 노출하지 않는다. */
+    @Test
+    void myBidsRejectsMissingHighestBid() {
+        var seller = signedInMember("invalidbidseller");
+        var bidder = signedInMember("invalidbidowner");
+        String location = register(seller.session(), item(seller.id()));
+        setAuctionTime(location, false);
+        insertBidHistory(auctionId(location), bidder.id(), OffsetDateTime.now().minusSeconds(1));
+        assertMyBidsFailed(bidder.session());
+    }
+
+    /** 최고 입찰 참조가 남아 있어도 시작 시각이 미래인 마감 경매는 불일치 데이터다. */
+    @Test
+    void myBidsRejectsAuctionClosedBeforeBiddingStarts() {
+        var seller = signedInMember("earlyclosedseller");
+        var bidder = signedInMember("earlyclosedbidder");
+        var now = databaseNow();
+        long auction = insertListedAuction(seller.id(), "CLOSED", now.minusMinutes(1),
+                now.plusHours(1), now.plusHours(13));
+        setHighestBid(auction, insertBidHistory(auction, bidder.id(), now));
+        assertMyBidsFailed(bidder.session());
+    }
+
+    private void assertMyBidsFailed(Csrf session) {
+        myBids(session, "/me/bids").exchange().expectStatus().isEqualTo(500)
+                .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().jsonPath("$.code").isEqualTo("BID_LIST_FAILED")
+                .jsonPath("$.items").doesNotHaveJsonPath();
     }
 
     /** 동률과 마이크로초 차이를 넘는 페이지에서도 세션 회원의 입찰만 읽는다. */
@@ -465,19 +543,22 @@ class MemberLoginIntegrationTest {
         var seller = signedInMember("bidlistseller");
         var owner = signedInMember("bidlistowner");
         var other = signedInMember("bidlistother");
-        long auction = auctionId(register(seller.session(), item(seller.id())));
+        String location = register(seller.session(), item(seller.id()));
+        long auction = auctionId(location);
+        setAuctionTime(location, false);
         myBids(owner.session(), "/me/bids").exchange().expectStatus().isOk()
                 .expectBody().json("""
                         {"memberId":"%d","items":[],"nextCursor":null}
                         """.formatted(owner.id()), JsonCompareMode.STRICT);
 
-        var time = OffsetDateTime.parse("2026-11-21T05:00:00.123456Z");
+        var time = OffsetDateTime.now().minusSeconds(1).withNano(123_456_000);
         long newer = insertBidHistory(auction, owner.id(), time.plusNanos(1_000));
         long tiedFirst = insertBidHistory(auction, owner.id(), time);
         long otherFirst = insertBidHistory(auction, other.id(), time);
         long tiedSecond = insertBidHistory(auction, owner.id(), time);
         long older = insertBidHistory(auction, owner.id(), time.minusNanos(1_000));
         insertBidHistory(auction, other.id(), time.minusSeconds(1));
+        setHighestBid(auction, newer);
 
         var first = readBidPage(myBids(owner.session(), "/me/bids?limit=02")
                 .header("X-Member-Id", Long.toString(other.id())).exchange());
@@ -509,12 +590,17 @@ class MemberLoginIntegrationTest {
         assertAuthRequired(client().get().uri("/me/bids?limit=0").exchange());
         var seller = signedInMember("bidlimitsseller");
         var bidder = signedInMember("bidlimitsbidder");
-        long auction = auctionId(register(seller.session(), item(seller.id())));
+        String location = register(seller.session(), item(seller.id()));
+        long auction = auctionId(location);
+        setAuctionTime(location, false);
         db.sql("""
                 INSERT INTO bids (auction_id, bidder_id, amount, accepted_at)
                 SELECT :auction, :bidder, 500, now() - n * interval '1 second'
                 FROM generate_series(1, 101) AS n
                 """).bind("auction", auction).bind("bidder", bidder.id()).fetch().rowsUpdated().block(WAIT);
+        long latest = Objects.requireNonNull(db.sql("SELECT min(id) AS id FROM bids WHERE auction_id = :auction")
+                .bind("auction", auction).map(row -> row.get("id", Long.class)).one().block(WAIT));
+        setHighestBid(auction, latest);
         var first = readBidPage(myBids(bidder.session(), "/me/bids").exchange());
         assertThat(first.items()).hasSize(20);
         assertThat(first.nextCursor()).isNotBlank();
@@ -540,6 +626,11 @@ class MemberLoginIntegrationTest {
                 VALUES (:auction, :member, 500, :acceptedAt) RETURNING id
                 """).bind("auction", auction).bind("member", member).bind("acceptedAt", acceptedAt)
                 .map(row -> row.get("id", Long.class)).one().block(WAIT);
+    }
+
+    private void setHighestBid(long auction, long bid) {
+        assertThat(db.sql("UPDATE auctions SET current_bid_id = :bid WHERE id = :auction")
+                .bind("bid", bid).bind("auction", auction).fetch().rowsUpdated().block(WAIT)).isEqualTo(1L);
     }
 
     /** 실제 정산으로 소유권이 이전돼도 원래 판매자만 판매 목록에서 결과를 확인할 수 있다. */
@@ -732,10 +823,15 @@ class MemberLoginIntegrationTest {
                 .expectBody(MyBidsPage.class).returnResult().getResponseBody());
     }
 
-    private void assertSingleListedBid(Csrf session, long memberId, BidReceipt receipt) {
-        myBids(session, "/me/bids").exchange().expectStatus().isOk().expectBody().json("""
-                {"memberId":"%d","items":[%s],"nextCursor":null}
-                """.formatted(memberId, bidDetailJson(receipt)), JsonCompareMode.STRICT);
+    private void assertSingleListedBid(Csrf session, long memberId, BidReceipt receipt, String bidStatus) {
+        var page = readBidPage(myBids(session, "/me/bids").exchange());
+        assertThat(page.memberId()).isEqualTo(Long.toString(memberId));
+        assertThat(page.items()).containsExactly(listedBid(receipt, bidStatus));
+        assertThat(page.nextCursor()).isNull();
+    }
+
+    private static ListedBid listedBid(BidReceipt receipt, String bidStatus) {
+        return new ListedBid(receipt.bidId(), receipt.auctionId(), receipt.amount(), receipt.acceptedAt(), bidStatus);
     }
 
     /** 인증 우선순위와 두 ID의 검증, 미지원 쿼리 이름의 중복 제거를 실제 HTTP 경로에서 확인한다. */
@@ -962,7 +1058,7 @@ class MemberLoginIntegrationTest {
     private record MyBidsPage(String memberId, java.util.List<ListedBid> items, String nextCursor) {
     }
 
-    private record ListedBid(String bidId, String auctionId, long amount, String acceptedAt) {
+    private record ListedBid(String bidId, String auctionId, long amount, String acceptedAt, String bidStatus) {
     }
 
     private record MyAuctionsPage(String memberId, List<ListedAuction> items, String nextCursor) {
