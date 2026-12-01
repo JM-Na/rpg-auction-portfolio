@@ -157,6 +157,10 @@ class MemberLoginIntegrationTest {
         String sellerId = signup(anonymous, "queryseller");
         var seller = csrf(loginCookie(anonymous, "queryseller", sellerId));
         long item = item(Long.parseLong(sellerId));
+        db.sql("UPDATE item_instances SET enhancement_level = 7 WHERE id = :item").bind("item", item).then().block(WAIT);
+        db.sql("""
+                INSERT INTO item_instance_options (item_id, option_code, value) VALUES (:item, 'ATTACK_POWER', 123)
+                """).bind("item", item).then().block(WAIT);
         String location = register(seller, item);
         assertThat(location).startsWith("/auctions/");
 
@@ -167,6 +171,10 @@ class MemberLoginIntegrationTest {
                 .jsonPath("$.itemId").isEqualTo(Long.toString(item))
                 .jsonPath("$.itemName").isEqualTo("Sword")
                 .jsonPath("$.phase").isEqualTo("WAITING")
+                .jsonPath("$.itemSpec.enhancementLevel").isEqualTo(7)
+                .jsonPath("$.itemSpec.optionCount").isEqualTo(1)
+                .jsonPath("$.itemSpec.options[0].code").isEqualTo("ATTACK_POWER")
+                .jsonPath("$.itemSpec.options[0].value").isEqualTo(123)
                 .jsonPath("$.listedAt").value(String.class, value -> assertThat(value).endsWith("Z"))
                 .jsonPath("$.startsAt").value(String.class, value -> assertThat(value).endsWith("Z"))
                 .jsonPath("$.endsAt").value(String.class, value -> assertThat(value).endsWith("Z"))
@@ -174,6 +182,14 @@ class MemberLoginIntegrationTest {
                 .jsonPath("$.requestId").doesNotHaveJsonPath()
                 .jsonPath("$.bidderId").doesNotHaveJsonPath()
                 .jsonPath("$.currentBidId").doesNotHaveJsonPath();
+
+        client().get().uri("/auctions?phase=WAITING&minEnhancement=7&option=ATTACK_POWER:123")
+                .exchange().expectStatus().isOk().expectBody()
+                .jsonPath("$.items.length()").isEqualTo(1)
+                .jsonPath("$.items[0].auctionId").isEqualTo(location.substring("/auctions/".length()))
+                .jsonPath("$.items[0].itemSpec.enhancementLevel").isEqualTo(7)
+                .jsonPath("$.items[0].itemSpec.optionCount").isEqualTo(1)
+                .jsonPath("$.items[0].itemSpec.options").doesNotHaveJsonPath();
     }
 
     @Test

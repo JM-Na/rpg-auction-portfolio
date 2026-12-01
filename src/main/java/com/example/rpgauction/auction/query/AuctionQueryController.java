@@ -10,6 +10,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeoutException;
 import com.example.rpgauction.auction.query.AuctionQueryStore.Auction;
 import com.example.rpgauction.auction.query.AuctionQueryStore.Phase;
 import com.example.rpgauction.auction.query.AuctionQueryStore.Position;
+import com.example.rpgauction.auction.query.AuctionQueryStore.PublicListing;
 import com.example.rpgauction.web.AuctionHttp;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -34,6 +36,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.json.JsonMapper;
 
 /** 익명 경매 GET의 입력을 검증하고, PostgreSQL 조회 결과에서 공개 필드와 다음 페이지 위치를 구성한다. */
 @RestController
@@ -41,8 +44,10 @@ import reactor.core.publisher.Mono;
 class AuctionQueryController {
 
     private static final Logger log = LoggerFactory.getLogger(AuctionQueryController.class);
-    private static final Set<String> PARAMETERS = Set.of("q", "phase", "limit", "cursor");
+    private static final Set<String> PARAMETERS = Set.of("q", "phase", "limit", "cursor",
+            "minEnhancement", "maxEnhancement", "hasOptions", "option");
     private static final Base64.Encoder CURSOR_ENCODER = Base64.getUrlEncoder().withoutPadding();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(5);
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 100;
@@ -60,7 +65,7 @@ class AuctionQueryController {
             if (!PARAMETERS.contains(param.getKey())) {
                 return invalid(param.getKey(), "UNKNOWN_PARAMETER");
             }
-            if (param.getValue().size() != 1) {
+            if (!param.getKey().equals("option") && param.getValue().size() != 1) {
                 return invalid(param.getKey(), "DUPLICATE_PARAMETER");
             }
         }
@@ -92,15 +97,21 @@ class AuctionQueryController {
             limit = parsed.intValue();
         }
 
+        AuctionItemSpecFilter spec;
+        try {
+            spec = AuctionItemSpecFilter.from(params);
+        } catch (AuctionItemSpecFilter.InvalidFilter error) {
+            return invalid(error.field, error.code);
+        }
         String rawCursor = params.getFirst("cursor");
-        String prefix = cursorPrefix(phase, name);
+        String prefix = cursorPrefix(phase, name, spec);
         Position position = rawCursor == null ? null : decode(rawCursor, prefix);
         if (params.containsKey("cursor") && position == null) {
             return invalid("cursor", "INVALID_CURSOR");
         }
         int pageSize = limit;
         // 한 건을 더 읽어 추가 페이지가 있는지 확인한다. 응답에는 요청한 크기만큼만 담는다.
-        return Flux.defer(() -> store.list(phase, name, pageSize + 1, position)).collectList()
+        return Flux.defer(() -> store.list(phase, name, spec, pageSize + 1, position)).collectList()
                 .<ResponseEntity<?>>map(rows -> success(page(rows, prefix, pageSize)))
                 .timeout(QUERY_TIMEOUT)
                 .onErrorResume(this::queryError);
@@ -114,22 +125,31 @@ class AuctionQueryController {
             return invalid("auctionId", "INVALID_ID");
         }
         return Mono.defer(() -> store.find(id))
-                .<ResponseEntity<?>>map(auction -> success(detailFields(auction)))
+                .<ResponseEntity<?>>map(detail -> {
+                    var fields = detailFields(detail.auction());
+                    fields.put("itemSpec", detail.itemSpec());
+                    return success(fields);
+                })
                 .defaultIfEmpty(withoutCache(AuctionHttp.problem(HttpStatus.NOT_FOUND, "AUCTION_NOT_FOUND",
                         "경매를 찾을 수 없습니다.", null, List.of())))
                 .timeout(QUERY_TIMEOUT)
                 .onErrorResume(this::queryError);
     }
 
-    private static Page page(List<Auction> rows, String prefix, int limit) {
+    private static Page page(List<PublicListing> rows, String prefix, int limit) {
         var visible = rows.subList(0, Math.min(rows.size(), limit));
         String nextCursor = null;
         if (rows.size() > limit) {
             // 다음 페이지는 초과 조회한 행이 아니라 실제로 반환한 마지막 행의 다음 위치부터 읽는다.
-            var last = visible.getLast();
+            var last = visible.getLast().auction();
             nextCursor = encode(prefix, new Position(last.endsAt(), last.id()));
         }
-        return new Page(visible.stream().map(AuctionQueryController::summary).toList(), nextCursor);
+        var items = visible.stream().map(listing -> {
+            var fields = summary(listing.auction());
+            fields.put("itemSpec", listing.itemSpec());
+            return fields;
+        }).toList();
+        return new Page(items, nextCursor);
     }
 
     /** 공개 필드를 명시적으로 선택한다. BIGINT 식별자는 클라이언트 정밀도 손실을 막기 위해 문자열로 보낸다. */
@@ -167,14 +187,25 @@ class AuctionQueryController {
         return name.toString();
     }
 
-    /** 이름 없이 조회하는 v1 형식을 유지한다. 검색용 v2는 길이가 일정한 검색어 해시를 담는다. */
-    private static String cursorPrefix(Phase phase, String name) {
+    /** 이름·단계로 만든 v1·v2 형식을 유지하고, 새 필터가 있으면 전체 조건을 해시해 v3을 발급한다. */
+    private static String cursorPrefix(Phase phase, String name, AuctionItemSpecFilter spec) {
+        if (spec.isActive()) {
+            // 정규 배열의 순서와 null 자리를 고정해 같은 필터는 언제나 같은 v3 커서를 사용한다.
+            var options = spec.options().stream().map(option -> List.of(option.code(), option.minimum())).toList();
+            var conditions = Arrays.asList(phase.name(), name, spec.minEnhancement(), spec.maxEnhancement(),
+                    spec.hasOptions(), options);
+            return "3|" + sha256(JSON.writeValueAsString(conditions)) + "|";
+        }
         if (name == null) {
             return "1|" + phase.name() + "|";
         }
+        return "2|" + phase.name() + "|" + sha256(name) + "|";
+    }
+
+    private static String sha256(String value) {
         try {
-            var hash = MessageDigest.getInstance("SHA-256").digest(name.getBytes(StandardCharsets.UTF_8));
-            return "2|" + phase.name() + "|" + CURSOR_ENCODER.encodeToString(hash) + "|";
+            return CURSOR_ENCODER.encodeToString(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 is unavailable", exception);
         }

@@ -7,12 +7,18 @@ import static org.mockito.Mockito.when;
 
 import java.net.URI;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.example.rpgauction.auction.query.AuctionQueryStore.Auction;
+import com.example.rpgauction.auction.query.AuctionQueryStore.ItemDetail;
+import com.example.rpgauction.auction.query.AuctionQueryStore.ItemOption;
+import com.example.rpgauction.auction.query.AuctionQueryStore.ItemSummary;
 import com.example.rpgauction.auction.query.AuctionQueryStore.Phase;
 import com.example.rpgauction.auction.query.AuctionQueryStore.Position;
+import com.example.rpgauction.auction.query.AuctionQueryStore.PublicDetail;
+import com.example.rpgauction.auction.query.AuctionQueryStore.PublicListing;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -25,6 +31,7 @@ import reactor.core.publisher.Mono;
 
 class AuctionQueryControllerTest {
 
+    private static final AuctionItemSpecFilter NO_FILTER = new AuctionItemSpecFilter(null, null, null, List.of());
     private final AuctionQueryStore store = mock(AuctionQueryStore.class);
     private final WebTestClient client = WebTestClient.bindToController(new AuctionQueryController(store)).build();
 
@@ -48,7 +55,23 @@ class AuctionQueryControllerTest {
             "/auctions?q=%20%09%20, q, INVALID_QUERY",
             "/auctions?q=sword%00, q, INVALID_QUERY",
             "/auctions?q=sword&q=shield, q, DUPLICATE_PARAMETER",
-            "/auctions?status=OPEN, status, UNKNOWN_PARAMETER"
+            "/auctions?status=OPEN, status, UNKNOWN_PARAMETER",
+            "/auctions?minEnhancement, minEnhancement, INVALID_INTEGER",
+            "/auctions?minEnhancement=-1, minEnhancement, INVALID_INTEGER",
+            "/auctions?maxEnhancement=16, maxEnhancement, OUT_OF_RANGE",
+            "/auctions?minEnhancement=18446744073709551616, minEnhancement, OUT_OF_RANGE",
+            "/auctions?minEnhancement=4&maxEnhancement=3, maxEnhancement, INVALID_RANGE",
+            "/auctions?minEnhancement=1&minEnhancement=1, minEnhancement, DUPLICATE_PARAMETER",
+            "/auctions?hasOptions, hasOptions, INVALID_BOOLEAN",
+            "/auctions?hasOptions=True, hasOptions, INVALID_BOOLEAN",
+            "/auctions?hasOptions=false&option=ATTACK_POWER:1, hasOptions, CONFLICTING_FILTERS",
+            "/auctions?option&option&option, option, TOO_MANY_OPTIONS",
+            "/auctions?option=ATTACK_POWER:1&option=ATTACK_POWER:02, option, DUPLICATE_OPTION",
+            "/auctions?option, option, INVALID_OPTION",
+            "/auctions?option=ATTACK_POWER:0, option, INVALID_OPTION",
+            "/auctions?option=CRITICAL_RATE:10001, option, INVALID_OPTION",
+            "/auctions?option=attack_power:2, option, INVALID_OPTION",
+            "/auctions?option=ATTACK_POWER:2:3, option, INVALID_OPTION"
     })
     void invalidInputsReturnFieldErrors(String uri, String field, String code) {
         client.get().uri(URI.create(uri)).exchange().expectStatus().isBadRequest()
@@ -65,7 +88,7 @@ class AuctionQueryControllerTest {
 
     @Test
     void defaultListReturnsAnEmptyUncachedPage() {
-        when(store.list(Phase.BIDDING, null, 21, null)).thenReturn(Flux.empty());
+        when(store.list(Phase.BIDDING, null, NO_FILTER, 21, null)).thenReturn(Flux.empty());
 
         client.get().uri("/auctions").exchange().expectStatus().isOk()
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
@@ -82,8 +105,12 @@ class AuctionQueryControllerTest {
                 end.minusSeconds(600), end.minusSeconds(300), end, null);
         var second = new Auction(Long.MAX_VALUE, 2L, name, "OPEN", Phase.PENDING_SETTLEMENT, 500, null,
                 end.minusSeconds(600), end.minusSeconds(300), end, null);
-        when(store.list(Phase.PENDING_SETTLEMENT, name, 2, null)).thenReturn(Flux.just(first, second));
-        when(store.list(Phase.PENDING_SETTLEMENT, name, 2, new Position(end, firstId))).thenReturn(Flux.just(second));
+        var firstRow = new PublicListing(first, new ItemSummary(0, 0));
+        var secondRow = new PublicListing(second, new ItemSummary(0, 0));
+        when(store.list(Phase.PENDING_SETTLEMENT, name, NO_FILTER, 2, null))
+                .thenReturn(Flux.just(firstRow, secondRow));
+        when(store.list(Phase.PENDING_SETTLEMENT, name, NO_FILTER, 2, new Position(end, firstId)))
+                .thenReturn(Flux.just(secondRow));
 
         var cursor = new AtomicReference<String>();
         client.get().uri("/auctions?phase=PENDING_SETTLEMENT&limit=1&q={name}", name).exchange()
@@ -101,8 +128,10 @@ class AuctionQueryControllerTest {
         var listedAt = Instant.parse("2026-11-19T11:45:00Z");
         var startsAt = Instant.parse("2026-11-19T11:50:00Z");
         var endsAt = Instant.parse("2026-11-19T23:50:00Z");
-        when(store.find(Long.MAX_VALUE)).thenReturn(Mono.just(new Auction(Long.MAX_VALUE, 2, "Sword",
-                "OPEN", Phase.BIDDING, 500, null, listedAt, startsAt, endsAt, null)));
+        var auction = new Auction(Long.MAX_VALUE, 2, "Sword",
+                "OPEN", Phase.BIDDING, 500, null, listedAt, startsAt, endsAt, null);
+        var spec = new ItemDetail(4, 1, List.of(new ItemOption("ATTACK_POWER", "공격력", "POINTS", 10)));
+        when(store.find(Long.MAX_VALUE)).thenReturn(Mono.just(new PublicDetail(auction, spec)));
 
         client.get().uri("/auctions/" + Long.MAX_VALUE).exchange().expectStatus().isOk()
                 .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
@@ -110,7 +139,9 @@ class AuctionQueryControllerTest {
                         {"auctionId":"9223372036854775807","itemId":"2","itemName":"Sword","status":"OPEN",
                          "phase":"BIDDING","startingBidGold":500,"highestBidGold":null,
                          "listedAt":"2026-11-19T11:45:00Z","startsAt":"2026-11-19T11:50:00Z",
-                         "endsAt":"2026-11-19T23:50:00Z","finalizedAt":null}
+                         "endsAt":"2026-11-19T23:50:00Z","finalizedAt":null,
+                         "itemSpec":{"enhancementLevel":4,"optionCount":1,
+                                     "options":[{"code":"ATTACK_POWER","name":"공격력","unit":"POINTS","value":10}]}}
                         """, org.springframework.test.json.JsonCompareMode.STRICT);
     }
 
@@ -126,11 +157,14 @@ class AuctionQueryControllerTest {
                 .jsonPath("$.errors").doesNotHaveJsonPath();
     }
 
-    @Test
-    void timeoutReturnsRetryableProblem() {
+    @ParameterizedTest
+    @ValueSource(strings = {"/auctions/1", "/auctions?minEnhancement=4"})
+    void timeoutReturnsRetryableProblem(String uri) {
         when(store.find(1)).thenReturn(Mono.error(new TimeoutException()));
+        when(store.list(Phase.BIDDING, null, new AuctionItemSpecFilter(4, null, null, List.of()), 21, null))
+                .thenReturn(Flux.error(new TimeoutException()));
 
-        client.get().uri("/auctions/1").exchange().expectStatus().isEqualTo(503)
+        client.get().uri(uri).exchange().expectStatus().isEqualTo(503)
                 .expectHeader().contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .expectHeader().valueEquals(HttpHeaders.RETRY_AFTER, "1")
                 .expectBody()
@@ -155,7 +189,8 @@ class AuctionQueryControllerTest {
     @ParameterizedTest
     @ValueSource(strings = {"/auctions", "/auctions/1"})
     void querySetupFailureReturnsGenericProblem(String uri) {
-        when(store.list(Phase.BIDDING, null, 21, null)).thenThrow(new IllegalStateException("query setup failed"));
+        when(store.list(Phase.BIDDING, null, NO_FILTER, 21, null))
+                .thenThrow(new IllegalStateException("query setup failed"));
         when(store.find(1)).thenThrow(new IllegalStateException("query setup failed"));
 
         client.get().uri(uri).exchange().expectStatus().isEqualTo(500)

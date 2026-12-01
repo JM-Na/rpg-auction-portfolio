@@ -2,6 +2,8 @@
 
 [이슈 #13](https://github.com/JM-Na/rpg-auction/issues/13)에서 확정한 계약이다. 기본 목록에는 입찰 가능 경매만 노출한다. 아이템 이름 검색은 [이슈 #37](https://github.com/JM-Na/rpg-auction/issues/37)에서 추가한다.
 
+경매 등록 시의 옵션·강화 저장 방식은 [#139 설계](auction-item-spec-design.md)에 정리한다.
+
 ## 목록 조회
 
 `GET /auctions`는 `200 OK`와 `items`, `nextCursor`를 담은 JSON 객체를 반환한다. 빈 결과는 `{"items":[],"nextCursor":null}`이다.
@@ -10,10 +12,13 @@
 | --- | --- | --- |
 | `q` | 이름 필터 없음 | 앞뒤 공백을 제거한 뒤 한 글자 이상 남는 아이템 이름 검색어 |
 | `phase` | `BIDDING` | 아래 표의 단계 중 하나. 대소문자를 구분한다. |
+| `minEnhancement`, `maxEnhancement` | 각 경계 미적용 | 등록 당시 강화의 포함 경계. 0~15의 ASCII 정수, `min <= max`. |
+| `hasOptions` | 옵션 유무 전체 | 옵션이 한 개 이상이면 `true`, 없으면 `false`. 소문자만 허용한다. |
+| `option` | 옵션별 수치 조건 없음 | `CODE:MIN`. `ATTACK_POWER` 또는 `CRITICAL_RATE`와 1~10,000의 ASCII 정수. 서로 다른 코드 최대 두 개까지 반복할 수 있다. |
 | `limit` | `20` | 1~100 범위의 10진 정수 |
 | `cursor` | 첫 페이지 | 직전 응답의 `nextCursor` |
 
-같은 파라미터를 반복하거나 빈 값 또는 정의되지 않은 파라미터를 보내면 `400`을 반환한다.
+`option`을 제외한 파라미터를 반복하거나 빈 값 또는 정의되지 않은 파라미터를 보내면 `400`을 반환한다.
 
 | `phase` | DB 상태 | 판정 조건 |
 | --- | --- | --- |
@@ -34,12 +39,16 @@
 - 검색어 길이는 기존 HTTP 요청 길이 제한을 따른다. 검색이 있는 커서에는 정규화한 검색어의 고정 길이 해시를 담는다.
 - 검색 조건과 단계 조건을 모두 만족하는 경매를 반환한다. `phase`를 생략하면 검색할 때도 기본 단계인 `BIDDING`을 적용한다.
 
+### 강화·옵션 검색
+
+강화 범위와 옵션 유무·최소값은 경매 등록 당시 값에 적용한다. 이름·단계를 포함해 지정한 조건을 모두 충족한 경매를 반환한다. `option=ATTACK_POWER:10&option=CRITICAL_RATE:250`이면 한 경매에 두 코드가 각각 최소값 이상으로 있어야 한다. `hasOptions=false`는 개별 옵션 조건과 함께 쓸 수 없다. 개별 옵션 조건과 함께 보낸 `hasOptions=true`는 생략과 같은 조건이다.
+
 ### 정렬과 페이지
 
 - 모든 단계에서 `(endsAt, auctionId)` 오름차순으로 정렬한다. 경매 ID는 DB의 숫자 순서로 비교한다.
 - 다음 페이지는 커서의 마지막 `(endsAt, auctionId)`보다 뒤에 있는 항목을 반환한다. `limit + 1`건을 조회해 다음 항목이 있는지 확인하고, 응답에 담은 마지막 항목으로 `nextCursor`를 생성한다. 추가 항목이 없으면 `nextCursor`는 `null`이다.
 - 커서는 클라이언트가 그대로 전달하는 불투명 문자열이다. 서버는 버전과 마감 시각·경매 ID를 검증하고, 발급 시점의 정규화한 검색어와 유효 `phase`가 현재 요청과 같은지 확인한다. `q` 생략은 이름 필터 없음으로, `phase` 생략은 `BIDDING`으로 비교한다. 검색어를 추가·변경·제거하거나 단계를 바꾼 뒤 이전 커서를 제출하면 `400`을 반환하고 `errors`에 `INVALID_CURSOR`를 담는다. 같은 조건에서는 페이지 크기를 바꿀 수 있다.
-- 검색 도입 전에 이름 필터 없이 발급된 기존 커서는 `q`를 생략하고 같은 단계로 조회할 때 계속 사용할 수 있다.
+- 강화·옵션 필터가 없는 요청은 이름 없는 v1과 이름 있는 v2 커서를 유지한다. 강화·옵션 필터가 하나라도 있으면 정규화한 전체 조건을 해시하는 [v3 커서](auction-item-spec-design.md#정렬커서-호환)를 사용한다. 옵션 조건 순서, 숫자 선행 0, 함께 지정한 `hasOptions=true`의 생략은 동일한 검색 조건으로 처리한다.
 - 조회 대상이 동일하면 연속 페이지에서 중복과 누락이 없다. 각 페이지는 요청 시점의 데이터를 읽으므로 시간이 지나거나 정산·취소가 진행되면 조회 대상이 달라질 수 있다. 목록을 새로 탐색하려면 첫 페이지부터 요청한다.
 
 ## 상세 조회와 공개 필드
@@ -50,6 +59,7 @@
 | --- | --- | --- | --- |
 | `auctionId`, `itemId` | 포함 | 포함 | 양의 BIGINT를 나타내는 JSON 문자열 |
 | `itemName` | 포함 | 포함 | 조회 시점의 아이템 정의 이름 |
+| `itemSpec` | `enhancementLevel`, `optionCount` | `enhancementLevel`, `optionCount`, `options` | 등록 당시 강화와 옵션. 옵션은 코드 오름차순이며 각 행은 `code`, `name`, `unit`, `value`를 담는다. 옵션이 없으면 개수는 `0`, 배열은 `[]`다. |
 | `status` | 포함 | 포함 | DB 상태 `OPEN`, `CLOSED`, `CANCELLED` |
 | `phase` | 포함 | 포함 | 위 표에 따라 계산한 단계 |
 | `startingBidGold` | 포함 | 포함 | 경매 시작가. JSON 정수 |
@@ -71,7 +81,9 @@
 | `503` | `AUCTION_QUERY_PROCESSING_TIMEOUT` | 입력 검증 후 DB 연결 대기와 조회를 포함한 5초 제한 초과. `retryable: true`, `Retry-After: 1`. |
 | `500` | `AUCTION_QUERY_FAILED` | 기타 예기치 않은 조회 실패. `retryable: false`. 응답의 오류 설명은 일반 메시지로 통일한다. |
 
-`errors`의 사유 코드는 경로 ID에 `INVALID_ID`, 유효하지 않은 검색어에 `INVALID_QUERY`, 단계에 `INVALID_PHASE`, 페이지 크기 형식과 범위에 각각 `INVALID_INTEGER`와 `OUT_OF_RANGE`, 커서 오류에 `INVALID_CURSOR`를 사용한다. 지원하는 파라미터를 반복하면 `DUPLICATE_PARAMETER`, 정의되지 않은 파라미터에는 `UNKNOWN_PARAMETER`를 사용한다.
+`errors`의 사유 코드는 경로 ID에 `INVALID_ID`, 유효하지 않은 검색어에 `INVALID_QUERY`, 단계에 `INVALID_PHASE`, 페이지 크기와 강화의 형식·범위에 각각 `INVALID_INTEGER`와 `OUT_OF_RANGE`, 커서 오류에 `INVALID_CURSOR`를 사용한다. 단일 파라미터 반복은 `DUPLICATE_PARAMETER`, 정의되지 않은 파라미터는 `UNKNOWN_PARAMETER`다.
+
+강화 범위가 역전되면 `maxEnhancement`에 `INVALID_RANGE`를 반환한다. 옵션 유무 형식 오류와 옵션 최소값 조건과의 충돌은 각각 `hasOptions`의 `INVALID_BOOLEAN`·`CONFLICTING_FILTERS`다. `option`에 두 개를 초과하면 `TOO_MANY_OPTIONS`, 형식·코드·최소값이 잘못되면 `INVALID_OPTION`, 유효한 같은 코드를 반복하면 `DUPLICATE_OPTION`을 반환한다.
 
 ## 구현 시 검증할 항목
 

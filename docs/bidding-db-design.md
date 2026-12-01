@@ -519,7 +519,7 @@ PostgreSQL의 기본 `deadlock_timeout`은 1초다. 락 대기 제한 2초는 �
 
 이력 정리나 회원 탈퇴를 도입하기 전에 입찰 이력·멱등성 결과의 보관 기간과 보관 종료 후 같은 요청 키의 처리 방식을 결정한다. 참조 중인 회원·경매·입찰을 삭제하거나 키를 바꾸는 기능을 추가할 때는 외래 키와 락 순서가 기존 거래 이력에 미치는 영향도 검토한다.
 
-아이템 구조는 디아블로 II의 기본 장비와 개별 옵션 구분을, 검색 필터는 메이플 옥션의 조건 조합을 참고한다. 개별 아이템의 옵션·강화 데이터 모델과 경매 목록의 해당 필터는 후속 작업에서 설계한다. [디아블로 II 아이템 안내](https://classic.battle.net/diablo2exp/items/magic.shtml) · [메이플 옥션 검색 안내](https://maplestory.nexon.com/Guide/N23GameInformation/Articles/394)
+아이템 구조는 디아블로 II의 기본 장비와 개별 옵션 구분을, 검색 필터는 메이플 옥션의 조건 조합을 참고한다. 개별 아이템의 옵션·강화 구조, 이행, 경매 필터는 [#139 설계](auction-item-spec-design.md)에 정리한다. [디아블로 II 아이템 안내](https://classic.battle.net/diablo2exp/items/magic.shtml) · [메이플 옥션 검색 안내](https://maplestory.nexon.com/Guide/N23GameInformation/Articles/394)
 
 ## 검증 기준
 

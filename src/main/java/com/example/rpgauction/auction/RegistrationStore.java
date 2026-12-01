@@ -82,11 +82,13 @@ class RegistrationStore {
         return db.sql("""
                         WITH registration_time AS MATERIALIZED (SELECT clock_timestamp() AS listed_at)
                         INSERT INTO auctions (seller_id, item_id, starting_bid_gold, registration_request_id,
-                                              status, listed_at, starts_at, ends_at)
+                                              status, listed_at, starts_at, ends_at, item_enhancement_level)
                         SELECT :sellerId, :itemId, :startingBidGold, :requestId, 'OPEN', listed_at,
                                listed_at + INTERVAL '5 minutes',
-                               listed_at + INTERVAL '5 minutes' + make_interval(hours => :durationHours)
-                        FROM registration_time
+                               listed_at + INTERVAL '5 minutes' + make_interval(hours => :durationHours),
+                               i.enhancement_level
+                        FROM registration_time CROSS JOIN item_instances i
+                        WHERE i.id = :itemId
                         ON CONFLICT ON CONSTRAINT auctions_seller_registration_request_key DO NOTHING
                         RETURNING id, item_id, registration_request_id, starting_bid_gold, listed_at, starts_at, ends_at
                         """)
@@ -96,7 +98,17 @@ class RegistrationStore {
                 .bind("requestId", requestId)
                 .bind("durationHours", durationHours)
                 .map(RegistrationStore::registered)
-                .one();
+                .one()
+                // 아이템 락을 유지한 채 새 경매에만 옵션을 복사한다. 복사 실패 시 경매 삽입까지 롤백된다.
+                .flatMap(registered -> db.sql("""
+                                INSERT INTO auction_item_options (auction_id, option_code, value)
+                                SELECT :auctionId, option_code, value
+                                FROM item_instance_options WHERE item_id = :itemId
+                                """)
+                        .bind("auctionId", registered.auctionId())
+                        .bind("itemId", itemId)
+                        .then()
+                        .thenReturn(registered));
     }
 
     /** 삽입 또는 조회 결과를 재사용 가능한 등록 응답 값으로 옮긴다. */

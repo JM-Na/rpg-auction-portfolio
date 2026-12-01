@@ -10,6 +10,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -35,6 +37,8 @@ import reactor.core.scheduler.Schedulers;
 
 import com.example.rpgauction.auction.RegistrationResult.Failure;
 import com.example.rpgauction.auction.RegistrationResult.Registered;
+import com.example.rpgauction.bidding.BidResult;
+import com.example.rpgauction.bidding.BidService;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @Testcontainers
@@ -54,6 +58,98 @@ class AuctionRegistrationIntegrationTest {
 
     @Autowired
     private AuctionRegistrationController controller;
+
+    @Autowired
+    private AuctionSettlementService settlement;
+
+    @Autowired
+    private BidService bids;
+
+    /** 같은 종류라도 개별 등록값을 복사하고 정산·재등록·원래 요청 재생 뒤에도 그 값을 보존한다. */
+    @Test
+    void snapshotsAreIndependentOfItemChangesAfterSaleAndReplay() {
+        long seller = sellerWithWallet();
+        long buyer = sellerWithWallet();
+        long item = itemOwnedBy(seller);
+        long sibling = number(db.sql("""
+                INSERT INTO item_instances (item_definition_id, owner_member_id, enhancement_level)
+                SELECT item_definition_id, :seller, 15 FROM item_instances WHERE id = :item RETURNING id
+                """).bind("seller", seller).bind("item", item));
+        db.sql("UPDATE item_instances SET enhancement_level = 4 WHERE id = :item").bind("item", item).then().block(WAIT);
+        db.sql("""
+                INSERT INTO item_instance_options (item_id, option_code, value)
+                VALUES (:item, 'ATTACK_POWER', 10), (:item, 'CRITICAL_RATE', 250), (:sibling, 'ATTACK_POWER', 10000)
+                """).bind("item", item).bind("sibling", sibling).then().block(WAIT);
+
+        UUID key = UUID.randomUUID();
+        var original = (Registered) register(seller, item, 500, 12, key);
+        var other = (Registered) register(seller, sibling, 500, 12, UUID.randomUUID());
+        assertThat(snapshot(original.auctionId())).containsExactly("4:ATTACK_POWER:10", "4:CRITICAL_RATE:250");
+        assertThat(snapshot(other.auctionId())).containsExactly("15:ATTACK_POWER:10000");
+
+        db.sql("""
+                UPDATE auctions SET listed_at = statement_timestamp() - interval '10 minutes',
+                                    starts_at = statement_timestamp() - interval '5 minutes'
+                WHERE id = :auction
+                """).bind("auction", original.auctionId()).then().block(WAIT);
+        assertThat(bids.placeBid(buyer, original.auctionId(), UUID.randomUUID(), 500).block(WAIT))
+                .isInstanceOf(BidResult.Accepted.class);
+        // 등록 재생의 기간 대조가 유효하도록 마감 뒤에도 원래 입찰 기간을 맞춘다.
+        db.sql("""
+                UPDATE auctions SET listed_at = statement_timestamp() - interval '12 hours 6 minutes',
+                                    starts_at = statement_timestamp() - interval '12 hours 1 minute',
+                                    ends_at = statement_timestamp() - interval '1 minute'
+                WHERE id = :auction
+                """).bind("auction", original.auctionId()).then().block(WAIT);
+        assertThat(settlement.settle(original.auctionId()).block(WAIT)).isInstanceOf(SettlementResult.Sold.class);
+        db.sql("""
+                UPDATE auctions SET listed_at = :listed, starts_at = :starts, ends_at = :ends WHERE id = :auction
+                """).bind("listed", original.listedAt().atOffset(ZoneOffset.UTC))
+                .bind("starts", original.startsAt().atOffset(ZoneOffset.UTC))
+                .bind("ends", original.endsAt().atOffset(ZoneOffset.UTC))
+                .bind("auction", original.auctionId()).then().block(WAIT);
+
+        db.sql("UPDATE item_instances SET enhancement_level = 8 WHERE id = :item").bind("item", item).then().block(WAIT);
+        db.sql("DELETE FROM item_instance_options WHERE item_id = :item AND option_code = 'CRITICAL_RATE'")
+                .bind("item", item).then().block(WAIT);
+        db.sql("UPDATE item_instance_options SET value = 23 WHERE item_id = :item")
+                .bind("item", item).then().block(WAIT);
+        var relisted = (Registered) register(buyer, item, 650, 12, UUID.randomUUID());
+
+        assertThat(register(seller, item, 500, 12, key)).isEqualTo(original);
+        assertThat(snapshot(original.auctionId())).containsExactly("4:ATTACK_POWER:10", "4:CRITICAL_RATE:250");
+        assertThat(snapshot(relisted.auctionId())).containsExactly("8:ATTACK_POWER:23");
+        assertThat(countForItem(item)).isEqualTo(2);
+    }
+
+    /** 복사 INSERT만 거절되면 경매 행과 멱등 키를 함께 롤백해 같은 요청을 다시 받을 수 있다. */
+    @Test
+    void snapshotInsertFailureRollsBackTheAuctionAndAllowsRetry() {
+        long seller = sellerWithWallet();
+        long item = itemOwnedBy(seller);
+        UUID key = UUID.randomUUID();
+        db.sql("INSERT INTO item_instance_options VALUES (:item, 'ATTACK_POWER', 9979)")
+                .bind("item", item).then().block(WAIT);
+        db.sql("ALTER TABLE auction_item_options ADD CONSTRAINT test_snapshot_rejected CHECK (value <> 9979)")
+                .then().block(WAIT);
+        try {
+            assertThatThrownBy(() -> register(seller, item, 500, 12, key)).hasMessageContaining("test_snapshot_rejected");
+            assertThat(countForKey(seller, key)).isZero();
+            assertThat(countForItem(item)).isZero();
+        } finally {
+            db.sql("ALTER TABLE auction_item_options DROP CONSTRAINT test_snapshot_rejected").then().block(WAIT);
+        }
+        var retried = (Registered) register(seller, item, 500, 12, key);
+        assertThat(snapshot(retried.auctionId())).containsExactly("0:ATTACK_POWER:9979");
+    }
+
+    private List<String> snapshot(long auction) {
+        return db.sql("""
+                SELECT a.item_enhancement_level || ':' || o.option_code || ':' || o.value
+                FROM auctions a JOIN auction_item_options o ON o.auction_id = a.id
+                WHERE a.id = :auction ORDER BY o.option_code
+                """).bind("auction", auction).map(row -> row.get(0, String.class)).all().collectList().block(WAIT);
+    }
 
     /** 실제 DB에서 경매를 마감한 뒤에도 기존 201을 재생하고 변경된 요청은 충돌로 처리하는지 확인한다. */
     @Test
