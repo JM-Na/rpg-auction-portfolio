@@ -127,6 +127,157 @@ class PostgresConnectionTest {
         }
     }
 
+    /** 실제 V7 스키마에 기록된 거래를 보존하면서 V8의 강화·옵션 기본 상태를 읽는다. */
+    @Test
+    void upgradesV7WithoutChangingTradeData() throws SQLException {
+        String schema = "item_spec_upgrade";
+        var configuration = Flyway.configure()
+                .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .schemas(schema);
+        assertThat(configuration.target("7").load().migrate().migrationsExecuted).isEqualTo(7);
+
+        try (var connection = DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.createStatement()) {
+            connection.setSchema(schema);
+            insertLegacyTrades(statement);
+            String baseline = legacyTradeState(statement);
+            String historySql = """
+                    SELECT jsonb_agg(to_jsonb(h) ORDER BY installed_rank)::text
+                    FROM flyway_schema_history h WHERE version IN ('1', '2', '3', '4', '5', '6', '7')
+                    """;
+            String previousHistory = readText(statement, historySql);
+
+            var v8 = configuration.target("8").load();
+            assertThat(v8.migrate().migrationsExecuted).isEqualTo(1);
+            assertThat(v8.migrate().migrationsExecuted).isZero();
+            assertThat(readText(statement, historySql)).isEqualTo(previousHistory);
+            assertThat(legacyTradeState(statement)).isEqualTo(baseline);
+
+            try (var defaults = statement.executeQuery("""
+                    SELECT (SELECT count(*) FROM item_instances WHERE enhancement_level = 0) AS base_items,
+                           (SELECT count(*) FROM auctions WHERE item_enhancement_level = 0) AS base_auctions,
+                           (SELECT count(*) FROM item_instance_options) AS item_options,
+                           (SELECT count(*) FROM auction_item_options) AS auction_options
+                    """)) {
+                assertThat(defaults.next()).isTrue();
+                assertThat(defaults.getLong("base_items")).isEqualTo(4);
+                assertThat(defaults.getLong("base_auctions")).isEqualTo(4);
+                assertThat(defaults.getLong("item_options")).isZero();
+                assertThat(defaults.getLong("auction_options")).isZero();
+            }
+            assertThat(readText(statement, """
+                    SELECT string_agg(code || ':' || display_name || ':' || unit, ',' ORDER BY code)
+                    FROM item_option_definitions
+                    """)).isEqualTo("ATTACK_POWER:공격력:POINTS,CRITICAL_RATE:치명타 확률:BASIS_POINTS");
+        }
+    }
+
+    /** 빈 V7 스키마에 낙찰 이력, 예약 Gold가 있는 OPEN, 유찰과 취소를 준비한다. */
+    private void insertLegacyTrades(Statement statement) throws SQLException {
+        statement.executeUpdate("""
+                INSERT INTO members (display_name, created_at) VALUES ('migration-seller', now()), ('migration-buyer', now())
+                """);
+        statement.executeUpdate("""
+                INSERT INTO wallets (member_id, available_gold, reserved_gold)
+                SELECT id, CASE WHEN display_name = 'migration-seller' THEN 1500 ELSE 300 END,
+                           CASE WHEN display_name = 'migration-buyer' THEN 200 ELSE 0 END
+                FROM members
+                """);
+        statement.executeUpdate("UPDATE gold_supply SET outstanding_gold = 2000 WHERE id = 1");
+        assertThat(statement.executeUpdate("""
+                INSERT INTO item_instances (item_definition_id, owner_member_id)
+                SELECT d.id, m.id
+                FROM (VALUES (1, 'migration-seller'), (2, 'migration-buyer'),
+                             (3, 'migration-seller'), (4, 'migration-seller')) fixture(position, owner_name)
+                JOIN members m ON m.display_name = fixture.owner_name
+                CROSS JOIN item_definitions d WHERE d.code = 'STARTER_DAWNPATH_SWORD'
+                ORDER BY fixture.position
+                """)).isEqualTo(4);
+        assertThat(statement.executeUpdate("""
+                INSERT INTO auctions (seller_id, item_id, starting_bid_gold, status,
+                                      listed_at, starts_at, ends_at, finalized_at, registration_request_id)
+                SELECT seller.id, item.id, fixture.price, fixture.status, decision.starts_at - interval '5 minutes',
+                       decision.starts_at, decision.starts_at + interval '12 hours',
+                       CASE WHEN fixture.status <> 'OPEN' THEN now() END, gen_random_uuid()
+                FROM (VALUES (1, 200, 'OPEN', -60), (2, 500, 'CLOSED', -780),
+                             (3, 100, 'CLOSED', -780), (4, 100, 'CANCELLED', 1)) fixture(item_id, price, status, start_minute)
+                JOIN item_instances item ON item.id = fixture.item_id
+                CROSS JOIN LATERAL (SELECT now() + fixture.start_minute * interval '1 minute' AS starts_at) decision
+                CROSS JOIN members seller WHERE seller.display_name = 'migration-seller'
+                """)).isEqualTo(4);
+        assertThat(statement.executeUpdate("""
+                INSERT INTO bids (auction_id, bidder_id, amount, accepted_at)
+                SELECT a.id, buyer.id, a.starting_bid_gold, a.starts_at + interval '1 minute'
+                FROM auctions a CROSS JOIN members buyer
+                WHERE buyer.display_name = 'migration-buyer' AND a.item_id IN (1, 2)
+                """)).isEqualTo(2);
+        statement.executeUpdate("UPDATE auctions a SET current_bid_id = b.id FROM bids b WHERE b.auction_id = a.id");
+        statement.executeUpdate("""
+                INSERT INTO bid_requests (member_id, auction_id, request_id, requested_amount, outcome, bid_id)
+                SELECT bidder_id, auction_id, gen_random_uuid(), amount, 'ACCEPTED', id FROM bids
+                """);
+    }
+
+    /** 새 컬럼을 제외한 기존 행의 값과 연관 관계를 한 스냅샷으로 비교한다. */
+    private String legacyTradeState(Statement statement) throws SQLException {
+        return readText(statement, """
+                SELECT jsonb_build_object(
+                    'members', (SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM members m),
+                    'definitions', (SELECT jsonb_agg(to_jsonb(d) ORDER BY id) FROM item_definitions d),
+                    'wallets', (SELECT jsonb_agg(to_jsonb(w) ORDER BY member_id) FROM wallets w),
+                    'supply', (SELECT outstanding_gold FROM gold_supply WHERE id = 1),
+                    'items', (SELECT jsonb_agg(to_jsonb(i) - 'enhancement_level' ORDER BY id) FROM item_instances i),
+                    'auctions', (SELECT jsonb_agg(to_jsonb(a) - 'item_enhancement_level' ORDER BY id) FROM auctions a),
+                    'bids', (SELECT jsonb_agg(to_jsonb(b) ORDER BY id) FROM bids b),
+                    'requests', (SELECT jsonb_agg(to_jsonb(r) ORDER BY member_id, auction_id, request_id) FROM bid_requests r)
+                )::text
+                """);
+    }
+
+    private String readText(Statement statement, String sql) throws SQLException {
+        try (var result = statement.executeQuery(sql)) {
+            assertThat(result.next()).isTrue();
+            return result.getString(1);
+        }
+    }
+
+    /** 강화·옵션 경계와 두 옵션 테이블의 참조·중복 제약을 실제 PostgreSQL에서 확인한다. */
+    @Test
+    void enforcesEnhancementAndOptionConstraints() throws SQLException {
+        try (var connection = DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+                var statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            try {
+                insertOpenAuctionFixture(statement);
+                for (String update : new String[] {
+                        "UPDATE item_instances SET enhancement_level = ",
+                        "UPDATE auctions SET item_enhancement_level = " }) {
+                    assertThat(statement.executeUpdate(update + "0")).isEqualTo(1);
+                    assertThat(statement.executeUpdate(update + "15")).isEqualTo(1);
+                    assertSqlState(statement, update + "-1", "23514");
+                    assertSqlState(statement, update + "16", "23514");
+                }
+
+                for (String insert : new String[] {
+                        "INSERT INTO item_instance_options SELECT id, '%s', %d FROM item_instances",
+                        "INSERT INTO auction_item_options SELECT id, '%s', %d FROM auctions" }) {
+                    assertSqlState(statement, insert.formatted("ATTACK_POWER", 0), "23514");
+                    assertSqlState(statement, insert.formatted("CRITICAL_RATE", 10001), "23514");
+                    assertSqlState(statement, insert.formatted("UNKNOWN", 1), "23503");
+                    assertThat(statement.executeUpdate(insert.formatted("ATTACK_POWER", 1))).isEqualTo(1);
+                    assertThat(statement.executeUpdate(insert.formatted("CRITICAL_RATE", 10000))).isEqualTo(1);
+                    assertSqlState(statement, insert.formatted("ATTACK_POWER", 2), "23505");
+                }
+                assertSqlState(statement, "INSERT INTO item_instance_options VALUES (0, 'ATTACK_POWER', 1)", "23503");
+                assertSqlState(statement, "INSERT INTO auction_item_options VALUES (0, 'ATTACK_POWER', 1)", "23503");
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
     /** 중복 OPEN 경매, finalized_at 없는 CLOSED 경매, 다른 회원의 입찰을 참조하는 요청이 거절되는지 확인한다. */
     @Test
     void rejectsDuplicateOpenAuctionsAndInvalidBidReferences() throws SQLException {
