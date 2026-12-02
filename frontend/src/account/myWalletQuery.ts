@@ -1,5 +1,5 @@
 import { retryAfterSeconds } from '../httpResponse';
-import { AccountPageError, sessionMember, type AccountPage } from './accountPageQuery';
+import { AccountPageError, retryDeadline, sessionMember, type AccountPage } from './accountPageQuery';
 
 export type WalletBalance = { availableGold: number; reservedGold: number; totalGold: number };
 type WalletResponse = Partial<Record<keyof WalletBalance | 'memberId', unknown>>;
@@ -12,7 +12,9 @@ export async function fetchMyWallet(_cursor: string | null, signal: AbortSignal)
   const memberId = await sessionMember(signal);
   const response = await fetch('/me/wallet', { signal });
   if (response.status === 401) throw new AccountPageError('login-required');
-  if (!response.ok) throw new AccountPageError('failed', response.status === 503 ? retryAfterSeconds(response) : 0);
+  if (!response.ok) {
+    throw new AccountPageError('failed', response.status === 503 ? retryDeadline(retryAfterSeconds(response)) : 0);
+  }
 
   const wallet: WalletResponse | null = await response.json();
   // 요청 사이 계정이 바뀌어도 시작·응답·현재 회원이 모두 일치한 잔액만 표시한다.

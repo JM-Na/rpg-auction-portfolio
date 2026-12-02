@@ -12,14 +12,15 @@ type View<Item> = { status: 'loading' | 'failed' | 'login-required' } | {
 };
 
 export function useAccountPage<Item>(
-  readPage: (cursor: string | null, signal: AbortSignal, memberId?: string) => Promise<AccountPage<Item>>,
-  { watchSession = false }: { watchSession?: boolean } = {},
+  readPage: (cursor: string | null, signal: AbortSignal, memberId: string | undefined,
+    onRetryDeadline: (retryAt: number) => void) => Promise<AccountPage<Item>>,
+  { watchSession = false, onTabReturn }: { watchSession?: boolean; onTabReturn?: () => void } = {},
 ) {
   const [view, setView] = useState<View<Item>>({ status: 'loading' });
   const [retryBlocked, setRetryBlocked] = useState(false);
   const [sessionCheck, setSessionCheck] = useState<'loading' | 'failed' | null>(null);
   const pending = useRef<AbortController | null>(null);
-  const retry = useRef<{ timer: number; onElapsed?: () => void } | null>(null);
+  const retry = useRef<{ retryAt: number; timer: number; onElapsed?: () => void } | null>(null);
 
   const abortRequest = useCallback(() => {
     pending.current?.abort();
@@ -34,11 +35,35 @@ export function useAccountPage<Item>(
     }
   }, [abortRequest]);
 
+  const waitForRetry = useCallback((retryAt: number) => {
+    const previous = retry.current;
+    if (retryAt <= Date.now() || (previous !== null && previous.retryAt >= retryAt)) return;
+    if (previous !== null) window.clearTimeout(previous.timer);
+    setRetryBlocked(true);
+    const waiting = { retryAt, timer: 0, onElapsed: previous?.onElapsed };
+    retry.current = waiting;
+
+    function finishAtDeadline() {
+      const remaining = retryAt - Date.now();
+      if (remaining > 0) {
+        waiting.timer = window.setTimeout(finishAtDeadline, Math.min(remaining, 2_147_483_647));
+        return;
+      }
+      retry.current = null;
+      setRetryBlocked(false);
+      waiting.onElapsed?.();
+    }
+    finishAtDeadline();
+  }, []);
+
   const load = useCallback(async (cursor: string | null = null, memberId?: string,
     { keepView = false }: { keepView?: boolean } = {}) => {
     if (pending.current || retry.current !== null) return;
     const controller = new AbortController();
     pending.current = controller;
+    const onRetryDeadline = (retryAt: number) => {
+      if (!controller.signal.aborted) waitForRetry(retryAt);
+    };
     setRetryBlocked(false);
     setSessionCheck(keepView ? 'loading' : null);
     if (!keepView) {
@@ -49,14 +74,14 @@ export function useAccountPage<Item>(
     try {
       let page: AccountPage<Item>;
       try {
-        page = await readPage(cursor, controller.signal, memberId);
+        page = await readPage(cursor, controller.signal, memberId, onRetryDeadline);
       } catch (error) {
         if (cursor === null || !(error instanceof AccountPageError) || error.kind !== 'member-changed') throw error;
         if (controller.signal.aborted) return;
         // 회원이 바뀌었다면 기존 커서를 지우고 새 회원의 첫 페이지부터 검증한다.
         cursor = null;
         setView({ status: 'loading' });
-        page = await readPage(cursor, controller.signal);
+        page = await readPage(cursor, controller.signal, undefined, onRetryDeadline);
       }
       if (controller.signal.aborted) return;
       setView(previous => ({
@@ -71,20 +96,13 @@ export function useAccountPage<Item>(
       if (controller.signal.aborted) return;
       const failure = error instanceof AccountPageError ? error : null;
       if (failure?.kind === 'login-required') {
+        cancel();
+        setRetryBlocked(false);
         setView({ status: 'login-required' });
         setSessionCheck(null);
         return;
       }
-      if (failure && failure.retrySeconds > 0) {
-        setRetryBlocked(true);
-        const timer = window.setTimeout(() => {
-          const onElapsed = retry.current?.onElapsed;
-          retry.current = null;
-          setRetryBlocked(false);
-          onElapsed?.();
-        }, failure.retrySeconds * 1_000);
-        retry.current = { timer };
-      }
+      if (failure?.retryAt) waitForRetry(failure.retryAt);
       const clearView = failure?.kind === 'session-unverified' || failure?.kind === 'member-changed';
       if (keepView && !clearView) {
         // 조회 실패 중에도 입력은 숨긴 채 유지하고, 재조회 결과로 회원을 확인한다.
@@ -98,9 +116,23 @@ export function useAccountPage<Item>(
     } finally {
       if (pending.current === controller) pending.current = null;
     }
-  }, [readPage]);
+  }, [cancel, readPage, waitForRetry]);
 
   const revalidate = useCallback(() => void load(null, undefined, { keepView: true }), [load]);
+
+  const revalidateWhenReady = useCallback(() => {
+    // 이전 응답을 버리고 화면을 먼저 가린다. 대기가 남아 있으면 기존 타이머에 첫 페이지 조회를 연결한다.
+    abortRequest();
+    setSessionCheck('loading');
+    if (retry.current !== null && retry.current.retryAt > Date.now()) {
+      retry.current.onElapsed = () => {
+        if (document.visibilityState === 'visible') revalidate();
+      };
+      return;
+    }
+    if (retry.current !== null) cancel();
+    revalidate();
+  }, [abortRequest, cancel, revalidate]);
 
   const reload = useCallback(({ respectRetryAfter = false }: { respectRetryAfter?: boolean } = {}) => {
     if (respectRetryAfter && retry.current !== null) return;
@@ -118,13 +150,20 @@ export function useAccountPage<Item>(
   useEffect(() => {
     let mounted = true;
     let wasAway = document.visibilityState === 'hidden';
+    let inPageCache = false;
     queueMicrotask(() => { if (mounted) void load(); });
+
+    function markAway() {
+      wasAway = true;
+      // 보류 시간은 유지하고 자동 조회 예약만 지워, 다음 복귀에 다시 연결한다.
+      if (retry.current !== null) delete retry.current.onElapsed;
+    }
 
     function hideCachedPage(event: PageTransitionEvent) {
       if (!event.persisted) return;
+      inPageCache = true;
+      markAway();
       abortRequest();
-      // 응답은 버리고 Retry-After 대기는 유지한다. 캐시에서 복원된 뒤에만 후속 조회를 예약한다.
-      if (retry.current !== null) delete retry.current.onElapsed;
       // 뒤로 가기 캐시에서 회원의 목록을 다시 표시하기 전에 현재 세션으로 조회한다.
       flushSync(() => {
         setSessionCheck(null);
@@ -134,29 +173,16 @@ export function useAccountPage<Item>(
 
     function restoreCachedPage(event: PageTransitionEvent) {
       if (!event.persisted) return;
-      wasAway = false;
-      if (retry.current !== null) {
-        retry.current.onElapsed = () => void load();
-        return;
-      }
-      void load();
-    }
-
-    function markAway() {
-      wasAway = true;
+      inPageCache = false;
+      revalidateOnReturn();
     }
 
     function revalidateOnReturn() {
-      if (!wasAway || document.visibilityState !== 'visible') return;
+      // focus, visibilitychange, pageshow가 연달아 와도 한 번의 이탈만 소비한다.
+      if (!wasAway || inPageCache || document.visibilityState !== 'visible') return;
       wasAway = false;
-      // 확인 중에는 기존 목록을 가리고, 같은 회원이면 판매 등록 입력을 이어서 사용한다.
-      setSessionCheck('loading');
-      if (retry.current !== null) {
-        retry.current.onElapsed = revalidate;
-        return;
-      }
-      cancel();
-      revalidate();
+      onTabReturn?.();
+      revalidateWhenReady();
     }
 
     function visibilityChanged() {
@@ -170,11 +196,9 @@ export function useAccountPage<Item>(
       if (change === 'logout') expireSession();
       else reload();
     }) : undefined;
-    if (watchSession) {
-      window.addEventListener('blur', markAway);
-      window.addEventListener('focus', revalidateOnReturn);
-      document.addEventListener('visibilitychange', visibilityChanged);
-    }
+    window.addEventListener('blur', markAway);
+    window.addEventListener('focus', revalidateOnReturn);
+    document.addEventListener('visibilitychange', visibilityChanged);
     return () => {
       mounted = false;
       cancel();
@@ -185,8 +209,8 @@ export function useAccountPage<Item>(
       window.removeEventListener('pagehide', hideCachedPage);
       window.removeEventListener('pageshow', restoreCachedPage);
     };
-  }, [abortRequest, cancel, expireSession, load, reload, revalidate, watchSession]);
+  }, [abortRequest, cancel, expireSession, load, onTabReturn, reload, revalidateWhenReady, watchSession]);
 
   const retryFirstPage = sessionCheck === 'failed' ? revalidate : () => void load();
-  return { view, load, retryBlocked, sessionCheck, retryFirstPage, reload, expireSession };
+  return { view, load, retryBlocked, sessionCheck, retryFirstPage, reload, expireSession, revalidateWhenReady };
 }

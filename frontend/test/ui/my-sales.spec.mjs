@@ -269,3 +269,234 @@ test('탭에 다시 포커스가 와도 서버가 안내한 재시도 시간을 
   await expect(page.getByRole('link', { name: '다시 조회한 검' })).toBeVisible();
   expect(requests).toBe(2);
 });
+
+const waitingQuery = '?phase=WAITING';
+const nextQuery = waitingQuery + '&cursor=old-page';
+
+async function setTabVisible(page, visible) {
+  await page.evaluate(visible => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: visible ? 'visible' : 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event(visible ? 'focus' : 'blur'));
+  }, visible);
+}
+
+async function startSalesRetry(page, { failPostPageSession = false, holdPostPageSession = null } = {}) {
+  const clockStart = new Date('2026-12-02T00:01:00Z');
+  await page.clock.install({ time: new Date('2026-12-02T00:00:00Z') });
+  await page.clock.pauseAt(clockStart);
+  await page.addInitScript(retryAt => {
+    for (const [memberId, auctionId] of [['10', '7'], ['11', '9']]) {
+      sessionStorage.setItem(`rpg-auction:pending-cancellation:${memberId}:${auctionId}`,
+        JSON.stringify({ memberId, auctionId, retryAt }));
+    }
+  }, clockStart.getTime() + 2_000);
+
+  const fixture = { memberId: '10', sessionChecks: [], queries: [], cancelPosts: [], holdRefresh: null, failRefresh: false };
+  const postPageSession = holdPostPageSession;
+  await page.route('**/auth/csrf', async route => {
+    fixture.sessionChecks.push(fixture.memberId);
+    if (holdPostPageSession && fixture.queries.at(-1) === nextQuery) {
+      const hold = holdPostPageSession;
+      holdPostPageSession = null;
+      await hold;
+    }
+    if (failPostPageSession && fixture.queries.at(-1) === nextQuery) {
+      failPostPageSession = false;
+      return route.fulfill({ status: 503, json: { code: 'AUTH_CSRF_SESSION_CAPACITY' } });
+    }
+    return sendSession(route, fixture.memberId);
+  });
+  await page.route(salesApi, async route => {
+    const query = new URL(route.request().url()).search;
+    fixture.queries.push(query);
+    if (fixture.queries.length === 1) return sendPage(route, [sale('7', '이전 판매품')], 'old-page');
+    if (query === nextQuery) return route.fulfill({ status: 503, headers: { 'Retry-After': '1' },
+      json: { code: 'AUCTION_LIST_PROCESSING_TIMEOUT' } });
+    if (fixture.failRefresh) return route.fulfill({ status: 503, headers: { 'Retry-After': '1' },
+      json: { code: 'AUCTION_LIST_PROCESSING_TIMEOUT' } });
+    const memberId = fixture.memberId;
+    if (fixture.holdRefresh) await fixture.holdRefresh;
+    const items = memberId === '10' ? [sale('7', '갱신된 판매품')] : [sale('9', '새 회원의 판매품')];
+    return sendPage(route, items, 'fresh-page', memberId);
+  });
+  await page.route(/\/auctions\/\d+\/cancel$/, route => {
+    fixture.cancelPosts.push([route.request().method(), new URL(route.request().url()).pathname]);
+    return route.fulfill({ json: { auctionId: '7', status: 'CANCELLED', cancelledAt: '2026-12-02T00:01:00Z' } });
+  });
+
+  await page.goto(salesPath + waitingQuery);
+  await page.getByRole('button', { name: '더 보기' }).click();
+  if (postPageSession) await expect.poll(() => fixture.sessionChecks).toHaveLength(4);
+  else await expect(page.getByRole('button', { name: '다시 시도' })).toBeDisabled();
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery]);
+  return fixture;
+}
+
+for (const { result, memberId, itemName } of [
+  { result: '같은 회원의 첫 페이지를 한 번 읽는다', memberId: '10', itemName: '갱신된 판매품' },
+  { result: '만료된 세션에 로그인 안내를 표시한다', memberId: undefined },
+  { result: '전환한 계정의 첫 페이지를 한 번 읽는다', memberId: '11', itemName: '새 회원의 판매품' },
+]) {
+  test(`판매 탭 복귀의 1초 대기 뒤 ${result}`, async ({ page }) => {
+    const fixture = await startSalesRetry(page);
+    const checksBeforeReturn = fixture.sessionChecks.length;
+    const list = page.getByRole('list', { name: '판매 경매' });
+    const recovery = page.getByRole('button', { name: /취소 결과 다시 확인/ });
+    await expect(list.getByRole('heading')).toHaveText(['이전 판매품']);
+    await expect(recovery).toHaveAccessibleName('이전 판매품 취소 결과 다시 확인');
+    if (memberId === '10') {
+      await recovery.click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+    }
+
+    const refresh = Promise.withResolvers();
+    fixture.holdRefresh = refresh.promise;
+    try {
+      await setTabVisible(page, false);
+      fixture.memberId = memberId;
+      await setTabVisible(page, true);
+      await expect(list).toHaveCount(0);
+      await expect(recovery).toHaveCount(0);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /더 보기|다시 시도/ })).toHaveCount(0);
+      await expect(page.getByText('판매 경매를 불러오는 중입니다.')).toBeVisible();
+
+      await page.clock.runFor(999);
+      expect(fixture.sessionChecks).toHaveLength(checksBeforeReturn);
+      expect(fixture.queries).toEqual([waitingQuery, nextQuery]);
+      await page.clock.runFor(1);
+
+      if (memberId === undefined) {
+        await expect(page.getByRole('alert')).toHaveText('판매 경매를 보려면 로그인해 주세요.');
+        const login = await page.getByRole('link', { name: '로그인', exact: true }).getAttribute('href');
+        expect(new URL(login, page.url()).searchParams.get('returnTo')).toBe(salesPath + waitingQuery);
+        expect(fixture.queries).toEqual([waitingQuery, nextQuery]);
+        expect(fixture.sessionChecks.slice(checksBeforeReturn)).toEqual([undefined]);
+      } else {
+        await expect.poll(() => fixture.queries).toEqual([waitingQuery, nextQuery, waitingQuery]);
+        await expect(list).toHaveCount(0);
+        await expect(recovery).toHaveCount(0);
+        refresh.resolve();
+        await expect(list.getByRole('heading')).toHaveText([itemName]);
+        await expect(recovery).toHaveAccessibleName(`${itemName} 취소 결과 다시 확인`);
+        expect(fixture.sessionChecks.slice(checksBeforeReturn)).toEqual([memberId, memberId]);
+        expect(fixture.queries).toEqual([waitingQuery, nextQuery, waitingQuery]);
+      }
+      expect(fixture.cancelPosts).toEqual([]);
+
+      if (memberId === '10') {
+        await recovery.click();
+        const confirmation = page.getByRole('dialog').getByRole('button', { name: '다시 확인', exact: true });
+        await expect(confirmation).toBeDisabled();
+        await page.clock.runFor(1_000);
+        await expect(confirmation).toBeEnabled();
+        expect(fixture.cancelPosts).toEqual([]);
+        await confirmation.click();
+        await expect(page.getByText('판매 경매를 취소했습니다.')).toBeVisible();
+        expect(fixture.cancelPosts).toEqual([['POST', '/auctions/7/cancel']]);
+      }
+    } finally {
+      refresh.resolve();
+    }
+  });
+}
+
+test('다음 페이지 뒤 세션 확인도 실패하면 해당 페이지의 Retry-After를 지킨다', async ({ page }) => {
+  const fixture = await startSalesRetry(page, { failPostPageSession: true });
+  const checksBeforeReturn = fixture.sessionChecks.length;
+  await expect(page.getByRole('list', { name: '판매 경매' })).toHaveCount(0);
+  await setTabVisible(page, false);
+  await setTabVisible(page, true);
+  await page.clock.runFor(999);
+  expect(fixture.sessionChecks).toHaveLength(checksBeforeReturn);
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery]);
+  await page.clock.runFor(1);
+  await expect(page.getByRole('link', { name: '갱신된 판매품' })).toBeVisible();
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery, waitingQuery]);
+});
+
+test('503 직후 세션 응답을 기다리는 중 복귀해도 원래 대기 시각을 지킨다', async ({ page }) => {
+  const postPageSession = Promise.withResolvers();
+  try {
+    const fixture = await startSalesRetry(page, { holdPostPageSession: postPageSession.promise });
+    const checksBeforeReturn = fixture.sessionChecks.length;
+    await setTabVisible(page, false);
+    await page.clock.runFor(400);
+    await setTabVisible(page, true);
+    await expect(page.getByRole('list', { name: '판매 경매' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /취소 결과 다시 확인/ })).toHaveCount(0);
+    await page.clock.runFor(599);
+    expect(fixture.sessionChecks).toHaveLength(checksBeforeReturn);
+    expect(fixture.queries).toEqual([waitingQuery, nextQuery]);
+
+    await page.clock.runFor(1);
+    await expect(page.getByRole('link', { name: '갱신된 판매품' })).toBeVisible();
+    postPageSession.resolve();
+    expect(fixture.sessionChecks.slice(checksBeforeReturn)).toEqual(['10', '10']);
+    expect(fixture.queries).toEqual([waitingQuery, nextQuery, waitingQuery]);
+  } finally {
+    postPageSession.resolve();
+  }
+});
+
+test('예약 중 다시 숨겨지고 뒤로 가기 캐시에 들어가면 복원 뒤에만 한 번 조회한다', async ({ page }) => {
+  const fixture = await startSalesRetry(page);
+  const checksBeforeReturn = fixture.sessionChecks.length;
+  await setTabVisible(page, false);
+  await setTabVisible(page, true);
+  await page.clock.runFor(500);
+  await setTabVisible(page, false);
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  await page.clock.runFor(500);
+  expect(fixture.sessionChecks).toHaveLength(checksBeforeReturn);
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery]);
+  await setTabVisible(page, true);
+  await expect(page.getByText('판매 경매를 불러오는 중입니다.')).toBeVisible();
+  expect(fixture.sessionChecks).toHaveLength(checksBeforeReturn);
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect(page.getByRole('link', { name: '갱신된 판매품' })).toBeVisible();
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery, waitingQuery]);
+  expect(fixture.cancelPosts).toEqual([]);
+});
+
+test('다른 탭의 로그아웃은 이미 예약한 판매 조회를 해제한다', async ({ page }) => {
+  const fixture = await startSalesRetry(page);
+  const checksBeforeReturn = fixture.sessionChecks.length;
+  await setTabVisible(page, false);
+  await setTabVisible(page, true);
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('rpg-auction-session');
+    channel.postMessage('logout');
+    channel.close();
+  });
+  await expect(page.getByText('판매 경매를 보려면 로그인해 주세요.')).toBeVisible();
+  await page.clock.runFor(1_000);
+  expect(fixture.sessionChecks).toHaveLength(checksBeforeReturn);
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery]);
+  expect(fixture.cancelPosts).toEqual([]);
+});
+
+test('복귀 첫 페이지가 다시 제한되면 화면을 가린 채 수동 재시도를 기다린다', async ({ page }) => {
+  const fixture = await startSalesRetry(page);
+  fixture.failRefresh = true;
+  await setTabVisible(page, false);
+  await setTabVisible(page, true);
+  await page.clock.runFor(1_000);
+  await expect(page.getByRole('alert')).toHaveText('판매 경매를 불러오지 못했습니다.');
+  await expect(page.getByRole('list', { name: '판매 경매' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /취소 결과 다시 확인/ })).toHaveCount(0);
+  const retry = page.getByRole('button', { name: '다시 시도', exact: true });
+  await expect(retry).toBeDisabled();
+  await page.clock.runFor(1_000);
+  await expect(retry).toBeEnabled();
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery, waitingQuery]);
+  fixture.failRefresh = false;
+  await retry.click();
+  await expect(page.getByRole('link', { name: '갱신된 판매품' })).toBeVisible();
+  expect(fixture.queries).toEqual([waitingQuery, nextQuery, waitingQuery, waitingQuery]);
+});

@@ -6,15 +6,20 @@ type AccountPageResponse<Item> = Omit<AccountPage<Item>, 'memberId'> & { memberI
 
 export class AccountPageError extends Error {
   constructor(readonly kind: 'login-required' | 'invalid-cursor' | 'failed' | 'session-unverified' | 'member-changed',
-    readonly retrySeconds = 0) {
+    readonly retryAt = 0) {
     super('Account page request failed');
   }
 }
 
-export async function sessionMember(signal: AbortSignal) {
+export function retryDeadline(seconds: number) {
+  return seconds > 0 ? Math.min(Date.now() + seconds * 1_000, Number.MAX_SAFE_INTEGER) : 0;
+}
+
+export async function sessionMember(signal: AbortSignal, pageRetryAt = 0) {
   const csrf = await fetchCsrf(signal).catch((error: unknown) => {
     const retrySeconds = error instanceof AuthRequestError ? error.retrySeconds : 0;
-    throw new AccountPageError('session-unverified', retrySeconds);
+    // 조회 후 세션 확인에서 또 제한되면 두 응답의 재시도 가능 시각을 함께 지킨다.
+    throw new AccountPageError('session-unverified', Math.max(retryDeadline(retrySeconds), pageRetryAt));
   });
   if (csrf.memberId === undefined) throw new AccountPageError('login-required');
   return csrf.memberId;
@@ -35,14 +40,9 @@ export async function fetchAccountPage<Item>(
   if (failure?.kind === 'login-required') throw failure;
 
   // 실패 응답에서 기존 목록을 유지할 때도 현재 회원을 확인하고 서버의 대기 시간을 보존한다.
-  const currentMember = await sessionMember(signal).catch((error: unknown) => {
-    if (failure?.retrySeconds && error instanceof AccountPageError && error.kind !== 'login-required') {
-      throw new AccountPageError('session-unverified', Math.max(failure.retrySeconds, error.retrySeconds));
-    }
-    throw error;
-  });
+  const currentMember = await sessionMember(signal, failure?.retryAt);
   if (currentMember !== memberId) {
-    throw failure?.retrySeconds ? new AccountPageError('session-unverified', failure.retrySeconds)
+    throw failure?.retryAt ? new AccountPageError('session-unverified', failure.retryAt)
       : new AccountPageError('member-changed');
   }
   if ('error' in result) throw result.error;
@@ -72,5 +72,5 @@ export async function fetchAccountPageResponse<Item>(
       throw new AccountPageError('invalid-cursor');
     }
   }
-  throw new AccountPageError('failed', retryAfterSeconds(response));
+  throw new AccountPageError('failed', retryDeadline(retryAfterSeconds(response)));
 }

@@ -64,15 +64,24 @@ export function MySalesPage() {
   const recoveryFocus = useRef<Pick<PendingCancellation, 'memberId' | 'auctionId'> | null>(null);
   // 취소 POST 전 CSRF 대기는 판매 화면에서 확인창을 다시 열어도 유지한다.
   const csrfRetryDeadlines = useRef(new Map<string, number>());
-  const readPage = useCallback((cursor: string | null, signal: AbortSignal, memberId?: string) =>
-    fetchMySales(phase, cursor, signal, memberId), [phase]);
-  const { view, load, reload, expireSession, retryBlocked } = useAccountPage(readPage);
+  const readPage = useCallback((cursor: string | null, signal: AbortSignal, memberId: string | undefined,
+    onRetryDeadline: (retryAt: number) => void) => fetchMySales(phase, cursor, signal, memberId, onRetryDeadline), [phase]);
+  const closeCancellation = useCallback(() => {
+    // 세션을 다시 확인할 때 화면의 취소 상태를 닫는다. 미확정 기록은 회원별 복구에 사용한다.
+    recoveryFocus.current = null;
+    setTarget(null);
+    setCancellationNotice(null);
+  }, []);
+  const { view, load, reload, expireSession, retryBlocked, sessionCheck, retryFirstPage, revalidateWhenReady } =
+    useAccountPage(readPage, { onTabReturn: closeCancellation });
   const search = phase === undefined ? '' : `?${new URLSearchParams({ phase })}`;
   const login = loginHref(mySalesPath, search);
-  // 판매 목록 조회를 마친 회원의 복구 기록만 읽는다.
-  const unconfirmed = view.status === 'ready' ? readPendingCancellations(view.memberId).map(record => ({
+  const visibleStatus = sessionCheck ?? view.status;
+  // 같은 조회에서 확인한 목록·커서·복구 기록만 함께 노출한다.
+  const verifiedSales = sessionCheck === null && view.status === 'ready' ? view : null;
+  const unconfirmed = verifiedSales ? readPendingCancellations(verifiedSales.memberId).map(record => ({
     ...record,
-    label: view.items.find(sale => sale.auctionId === record.auctionId)?.itemName ?? '경매 #' + record.auctionId,
+    label: verifiedSales.items.find(sale => sale.auctionId === record.auctionId)?.itemName ?? '경매 #' + record.auctionId,
     recovering: true,
   })) : [];
 
@@ -82,34 +91,21 @@ export function MySalesPage() {
   }, [cancellationNotice]);
 
   useEffect(() => {
-    function revalidateOnFocus() {
-      if (document.visibilityState === 'visible') reload({ respectRetryAfter: true });
-    }
-
     const unsubscribe = subscribeToSessionChanges(change => {
-      recoveryFocus.current = null;
-      setTarget(null);
-      setCancellationNotice(null);
+      closeCancellation();
       csrfRetryDeadlines.current.clear();
       if (change === 'logout') expireSession();
-      else reload();
+      else revalidateWhenReady();
     });
     function hideCachedDialog(event: PageTransitionEvent) {
-      if (!event.persisted) return;
-      recoveryFocus.current = null;
-      flushSync(() => {
-        setTarget(null);
-        setCancellationNotice(null);
-      });
+      if (event.persisted) flushSync(closeCancellation);
     }
-    window.addEventListener('focus', revalidateOnFocus);
     window.addEventListener('pagehide', hideCachedDialog);
     return () => {
       unsubscribe();
-      window.removeEventListener('focus', revalidateOnFocus);
       window.removeEventListener('pagehide', hideCachedDialog);
     };
-  }, [expireSession, reload]);
+  }, [closeCancellation, expireSession, revalidateWhenReady]);
 
   function sessionChanged(expired: boolean) {
     recoveryFocus.current = null;
@@ -139,7 +135,7 @@ export function MySalesPage() {
           </div>
           <button type="submit">적용</button>
         </form>
-        {cancellationNotice && (
+        {sessionCheck === null && cancellationNotice && (
           <div className="market-message account-result">
             <p ref={resultStatus} tabIndex={-1} role={cancellationNotice.role}>{cancellationNotice.message}</p>
             {cancellationNotice.role === 'status' && <a className="market-back" href={inventoryPath}>반환 아이템 확인</a>}
@@ -167,26 +163,26 @@ export function MySalesPage() {
             ))}
           </section>
         )}
-        {view.status === 'loading' && (
+        {visibleStatus === 'loading' && (
           <p className="market-message account-history-message" role="status">판매 경매를 불러오는 중입니다.</p>
         )}
-        {view.status === 'login-required' && (
+        {visibleStatus === 'login-required' && (
           <div className="market-message account-history-message">
             <p role="alert">판매 경매를 보려면 로그인해 주세요.</p>
             <a className="market-back" href={login}>로그인</a>
           </div>
         )}
-        {view.status === 'failed' && (
+        {visibleStatus === 'failed' && (
           <div className="market-message account-history-message">
             <p role="alert">판매 경매를 불러오지 못했습니다.</p>
-            <button type="button" disabled={retryBlocked} onClick={() => void load()}>다시 시도</button>
+            <button type="button" disabled={retryBlocked} onClick={retryFirstPage}>다시 시도</button>
             {retryBlocked && <p role="status">잠시 후 다시 시도할 수 있습니다.</p>}
           </div>
         )}
-        {view.status === 'ready' && (view.items.length > 0 ? (
-          <SaleResults items={view.items} unconfirmed={unconfirmed} onCancel={({ auctionId, itemName }) => {
+        {verifiedSales && (verifiedSales.items.length > 0 ? (
+          <SaleResults items={verifiedSales.items} unconfirmed={unconfirmed} onCancel={({ auctionId, itemName }) => {
             setCancellationNotice(null);
-            setTarget({ auctionId, label: itemName, memberId: view.memberId,
+            setTarget({ auctionId, label: itemName, memberId: verifiedSales.memberId,
               retryAt: csrfRetryDeadlines.current.get(auctionId) ?? 0, recovering: false });
           }} />
         ) : (
@@ -196,26 +192,26 @@ export function MySalesPage() {
               : <a className="market-back" href={mySalesPath}>전체 판매 경매 보기</a>}
           </div>
         ))}
-        {view.status === 'ready' && view.nextCursor !== null && (
+        {verifiedSales && verifiedSales.nextCursor !== null && (
           <div className="market-message account-history-message">
-            {view.more === 'invalid-cursor' ? (
+            {verifiedSales.more === 'invalid-cursor' ? (
               <>
                 <p role="alert">이 페이지를 이어 볼 수 없습니다.</p>
                 <button type="button" onClick={() => void load()}>첫 페이지부터 다시 조회</button>
               </>
             ) : (
               <>
-                {view.more === 'failed' && <p role="alert">다음 판매 경매를 불러오지 못했습니다.</p>}
-                <button type="button" disabled={view.more === 'loading' || retryBlocked}
-                  onClick={() => void load(view.nextCursor, view.memberId)}>
-                  {view.more === 'loading' ? '불러오는 중' : view.more === 'failed' ? '다시 시도' : '더 보기'}
+                {verifiedSales.more === 'failed' && <p role="alert">다음 판매 경매를 불러오지 못했습니다.</p>}
+                <button type="button" disabled={verifiedSales.more === 'loading' || retryBlocked}
+                  onClick={() => void load(verifiedSales.nextCursor, verifiedSales.memberId)}>
+                  {verifiedSales.more === 'loading' ? '불러오는 중' : verifiedSales.more === 'failed' ? '다시 시도' : '더 보기'}
                 </button>
-                {view.more === 'failed' && retryBlocked && <p role="status">잠시 후 다시 시도할 수 있습니다.</p>}
+                {verifiedSales.more === 'failed' && retryBlocked && <p role="status">잠시 후 다시 시도할 수 있습니다.</p>}
               </>
             )}
           </div>
         )}
-        {target && (view.status === 'loading' || (view.status === 'ready' && view.memberId === target.memberId)) && (
+        {target && sessionCheck === null && (view.status === 'loading' || verifiedSales?.memberId === target.memberId) && (
           <SaleCancellationDialog key={target.auctionId} target={target}
             onCsrfRetryDelay={deadline => csrfRetryDeadlines.current.set(target.auctionId, deadline)}
             onFinish={notice => {
