@@ -50,6 +50,25 @@ docker compose exec -T postgres psql -U rpg_auction -d rpg_auction -c "SELECT id
 
 로컬 기본 DB는 `127.0.0.1:5432/rpg_auction`입니다. DB 주소를 변경할 때는 `R2DBC_URL`과 `FLYWAY_URL`을 모두 같은 DB로 지정합니다. JDBC 주소는 `jdbc:postgresql://`, R2DBC 주소는 `r2dbc:postgresql://`로 시작합니다. 계정은 `R2DBC_USERNAME`, `R2DBC_PASSWORD`로 지정할 수 있고, 마이그레이션 전용 계정이 필요하면 `FLYWAY_USER`, `FLYWAY_PASSWORD`를 사용합니다.
 
+## 성채 병기고 시연
+
+Windows PowerShell, Java 21, Docker Desktop의 로컬 Linux 엔진, [`frontend/.node-version`](frontend/.node-version)의 Node.js를 준비합니다. 저장소 루트에서 아래 명령을 실행합니다.
+
+```powershell
+npm.cmd --prefix frontend ci
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-auction-demo.ps1
+```
+
+판매자·입찰자용 비밀번호를 가려진 프롬프트에 각각 15~128자로 입력합니다. 런처가 전용 PostgreSQL, Spring API, Vite를 시작합니다. `DEMO_READY`에 표시된 [성채 병기고](http://127.0.0.1:15173/market)를 열고 `sellerLogin`, `bidderLogin`으로 일반 창과 시크릿 창에 각각 로그인합니다.
+
+1. 공개 경매 목록에서 `search`에 나온 `시연-<run>`을 검색하면 다섯 건이 나옵니다. `강화·옵션 필터`를 열고 `옵션 없음`을 적용하면 `+0`인 A만 나옵니다. 옵션 유무를 `전체`로 돌린 뒤 `공격력 최소값 (점)`에 `10`만 적용하면 네 건이 나옵니다.
+2. 최소 강화 `4`, 최대 강화 `5`, 공격력 `10`, 치명타 확률 최소값 `250`을 함께 적용하면 B 한 건이 남습니다. 상세에서 `+4`, `10점`, `2.5%`를 확인합니다.
+3. 입찰자 창에서 B에 **500 Gold**를 입찰합니다. 입찰 내역과 지갑의 가용 **500 Gold**, 예약 **500 Gold**를 확인한 뒤 런처 터미널에 `settle`을 입력합니다. 런처는 B의 마감 시각을 당기고 실제 정산 배치가 `SOLD`를 기록할 때까지 기다립니다.
+4. `DEMO_SETTLED`가 나오면 판매자 지갑 **1,500 / 0 / 1,500 Gold**, 낙찰자 지갑 **500 / 0 / 500 Gold**를 가용·예약·총액 순으로 확인합니다. 판매 내역의 낙찰가를 공개 상세와 비교합니다. 런처는 양쪽 인벤토리와 DB를 대조해 경매의 `itemId`가 낙찰자 `winnerId`에게 이전됐음을 출력합니다.
+5. 런처에 `q`를 입력하면 그 실행의 Spring과 Vite가 종료됩니다. 다음 실행은 새 계정과 샘플을 만들며, 이전 거래와 데모 볼륨을 보존합니다. 데모 PostgreSQL도 중지하려면 `docker compose -f compose.demo.yaml stop postgres`를 실행합니다.
+
+데모는 루프백 DB `25432`, API `18082`, 웹 `15173`을 사용합니다. 해당 포트가 점유됐거나 원격 Docker, 외부 DB 연결 설정, 일치하지 않는 컨테이너·볼륨이 감지되면 쓰기 전에 종료합니다. 실패 메시지의 실행 ID, 단계, 로그 경로로 진단할 수 있습니다. [시연 설계와 검증 기준](docs/local-auction-scenario.md#포트폴리오-시연)
+
 ## 빌드와 테스트
 
 Java 21과 실행 중인 Docker 엔진이 필요합니다. 전체 빌드에는 WebTestClient HTTP 테스트와 Testcontainers의 PostgreSQL 17 통합 테스트가 포함됩니다. 테스트가 자체 DB를 시작하므로 기본 개발 DB가 꺼져 있어도 실행할 수 있습니다.

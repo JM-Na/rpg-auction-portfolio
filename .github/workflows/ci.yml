@@ -34,7 +34,7 @@ jobs:
         run: java -version
       - name: Set up Gradle and validate its wrapper
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-      - name: Verify development and scenario database isolation
+      - name: Verify local database isolation
         shell: pwsh
         run: |
           function Get-DatabaseStorage($file) {
@@ -43,16 +43,31 @@ jobs:
             $config = $json | Out-String | ConvertFrom-Json
             $mount = $config.services.postgres.volumes | Where-Object target -eq '/var/lib/postgresql/data'
             if ($mount.type -ne 'volume') { throw "Expected a named PostgreSQL volume in $file" }
-            $volume = $config.volumes.($mount.source).name
+            $storage = $config.volumes.($mount.source)
+            $volume = $storage.name
             if (-not $volume) { throw "Missing PostgreSQL volume name in $file" }
-            @{ Project = $config.name; Volume = $volume }
+            if ($storage.external -or ($storage.driver -and $storage.driver -ne 'local') -or
+                ($storage.driver_opts -and @($storage.driver_opts.PSObject.Properties).Count -ne 0)) {
+              throw "Expected a Docker-managed local volume without driver options in $file"
+            }
+            $ports = @($config.services.postgres.ports)
+            if ($ports.Count -ne 1 -or $ports[0].host_ip -ne '127.0.0.1' -or $ports[0].target -ne 5432) {
+              throw "Expected a loopback-only PostgreSQL port in $file"
+            }
+            @{ Project = $config.name; Volume = $volume; Port = $ports[0].published; Database = $config.services.postgres.environment.POSTGRES_DB }
           }
           $dev = Get-DatabaseStorage 'compose.yaml'
           $scenario = Get-DatabaseStorage 'compose.scenario.yaml'
-          if ($scenario.Project -ne 'rpg-auction-scenario' -or $dev.Project -eq $scenario.Project) {
-            throw 'The scenario must use its own Compose project.'
+          $demo = Get-DatabaseStorage 'compose.demo.yaml'
+          if ($scenario.Project -ne 'rpg-auction-scenario' -or $demo.Project -ne 'rpg-auction-demo' -or $demo.Port -ne '25432') {
+            throw 'The scenario and demo must use their designated Compose projects and demo port.'
           }
-          if ($dev.Volume -eq $scenario.Volume) { throw 'The two databases share a data volume.' }
+          $localDatabases = @($dev, $scenario, $demo)
+          foreach ($key in @('Project', 'Volume', 'Port', 'Database')) {
+            if (@($localDatabases | ForEach-Object { $_[$key] } | Sort-Object -Unique).Count -ne $localDatabases.Count) {
+              throw "Duplicate local database $key."
+            }
+          }
       - name: Verify Docker engine is available
         # PostgreSQL 통합 테스트는 Testcontainers가 띄우므로 러너의 Docker 엔진이 필요하다.
         run: docker info --format '{{.ServerVersion}}'

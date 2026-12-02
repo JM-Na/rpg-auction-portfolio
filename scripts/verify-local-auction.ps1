@@ -13,45 +13,14 @@ $dbPort = 15432
 $appPort = 18081
 $baseUrl = "http://127.0.0.1:$appPort"
 
-function Assert-Equal($Actual, $Expected, [string]$Label) {
-    if ($Actual -cne $Expected) {
-        throw "$Label expected '$Expected', got '$Actual'."
-    }
-}
-
-function Assert-PortFree([int]$Port) {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $Port)
-    $listener.ExclusiveAddressUse = $true
-    try { $listener.Start() }
-    catch [Net.Sockets.SocketException] { throw "Loopback port $Port is occupied." }
-    finally { $listener.Stop() }
-}
+. (Join-Path $PSScriptRoot 'local-auction-support.ps1')
 
 function Invoke-Docker([string[]]$Command) {
-    $result = & docker --context $dockerContext @Command
-    if ($LASTEXITCODE -ne 0) { throw "Docker command failed: $($Command[0])." }
-    $result
+    Invoke-LocalAuctionDocker $dockerContext $Command
 }
 
 function Get-ScenarioContainer {
-    $ids = @(Invoke-Docker @('ps', '-aq', '--filter', "label=com.docker.compose.project=$project",
-            '--filter', 'label=com.docker.compose.service=postgres'))
-    if ($ids.Count -eq 0) { return $null }
-    Assert-Equal $ids.Count 1 'Scenario database container count'
-    $container = (Invoke-Docker @('inspect', $ids[0]) | Out-String | ConvertFrom-Json)[0]
-    $labels = $container.Config.Labels
-    $configuredFile = [IO.Path]::GetFullPath($labels.'com.docker.compose.project.config_files')
-    if ($configuredFile -ine $composeFile) { throw 'Scenario container was created from a different Compose file.' }
-    $binding = @($container.HostConfig.PortBindings.'5432/tcp')
-    Assert-Equal $binding.Count 1 'Scenario database port binding count'
-    Assert-Equal $binding[0].HostIp '127.0.0.1' 'Scenario database bind address'
-    Assert-Equal $binding[0].HostPort ([string]$dbPort) 'Scenario database host port'
-    $mount = @($container.Mounts | Where-Object { $_.Destination -eq '/var/lib/postgresql/data' })
-    Assert-Equal $mount.Count 1 'Scenario database data mount count'
-    Assert-Equal $mount[0].Type 'volume' 'Scenario database data mount type'
-    Assert-Equal $mount[0].Name $volumeName 'Scenario database volume'
-    if ($container.Config.Env -cnotcontains "POSTGRES_DB=$database") { throw 'Scenario container database name differs.' }
-    $container
+    Get-LocalAuctionContainer $dockerContext $project $composeFile $database $dbPort $volumeName
 }
 
 function Invoke-ScenarioSql([string]$Sql) {
@@ -61,27 +30,7 @@ function Invoke-ScenarioSql([string]$Sql) {
 }
 
 function Invoke-Api([string]$Method, [string]$Path, [int]$Status, $Session, $Body = $null, $Csrf = $null) {
-    $options = @{
-        Uri = $baseUrl + $Path
-        Method = $Method
-        UseBasicParsing = $true
-        TimeoutSec = 10
-        MaximumRedirection = 0
-    }
-    if ($null -ne $Session) { $options.WebSession = $Session }
-    if ($null -ne $Body) {
-        $options.ContentType = 'application/json; charset=utf-8'
-        $options.Body = ConvertTo-Json -InputObject $Body -Compress
-    }
-    if ($null -ne $Csrf) { $options.Headers = @{ $Csrf.headerName = $Csrf.token } }
-    try { $response = Invoke-WebRequest @options }
-    catch {
-        $httpResponse = $_.Exception.Response
-        if ($null -ne $httpResponse) { throw "$Method $Path returned HTTP $([int]$httpResponse.StatusCode)." }
-        throw "$Method $Path could not reach the local app."
-    }
-    Assert-Equal ([int]$response.StatusCode) $Status "$Method $Path HTTP status"
-    [pscustomobject]@{ Body = ConvertFrom-Json -InputObject $response.Content; Location = [string]$response.Headers['Location'] }
+    Invoke-LocalAuctionApi $baseUrl $Method $Path $Status $Session $Body $Csrf
 }
 
 function Get-NumericId($Value, [string]$Label) {
@@ -138,22 +87,11 @@ $overrides = @(Get-ChildItem Env: | Where-Object {
 } | Select-Object -ExpandProperty Name)
 if ($overrides.Count -gt 0) { throw "Connection or JVM environment overrides are not supported: $($overrides -join ', ')."}
 
-$dockerContext = (& docker context show)
-if ($LASTEXITCODE -ne 0 -or -not $dockerContext) { throw 'Could not resolve the current Docker context.' }
-$dockerContext = $dockerContext.Trim()
-$endpoint = & docker context inspect $dockerContext --format '{{.Endpoints.docker.Host}}'
-if ($LASTEXITCODE -ne 0 -or $endpoint -notmatch '^npipe:////\./pipe/(docker_engine|dockerDesktopLinuxEngine)$') {
-    throw 'The scenario requires a local Windows Docker engine context.'
-}
+$dockerContext = Get-LocalAuctionDockerContext
 Assert-PortFree $appPort
 $existing = Get-ScenarioContainer
 if ($null -eq $existing -or -not $existing.State.Running) { Assert-PortFree $dbPort }
-$volumes = @(Invoke-Docker @('volume', 'ls', '--format', '{{.Name}}'))
-if ($volumes -ccontains $volumeName) {
-    $volume = (Invoke-Docker @('volume', 'inspect', $volumeName) | Out-String | ConvertFrom-Json)[0]
-    Assert-Equal $volume.Labels.'com.docker.compose.project' $project 'Scenario volume project'
-    Assert-Equal $volume.Labels.'com.docker.compose.volume' 'postgres-data' 'Scenario volume role'
-}
+Assert-LocalAuctionVolume $dockerContext $project $volumeName
 $compose = @('compose', '--project-name', $project, '--file', $composeFile)
 
 $runId = [Guid]::NewGuid().ToString('N').Substring(0, 20)
