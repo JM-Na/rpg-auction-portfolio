@@ -1,6 +1,10 @@
 # RPG Auction
 
-가상의 아이템을 Gold로 거래하는 경매장 백엔드를 개발하고 있습니다. 현재 판매자의 경매 등록·취소, 입찰자의 입찰, 마감 후 자동 정산까지 동작합니다. 같은 지갑으로 두 경매에 동시에 입찰하거나 성공 응답을 받기 전에 같은 요청을 다시 보내도 Gold와 거래 기록이 일치해야 합니다.
+RPG Auction은 RPG 아이템을 Gold로 거래하는 웹 경매장입니다. 강화 단계와 옵션으로 장비를 찾고, 판매 등록·경쟁 입찰·자동 정산 후 Gold와 아이템의 이동을 확인할 수 있습니다.
+
+![강화 +4~+5, 공격력 10점 이상, 치명타 확률 250bp 이상으로 검색한 경매 목록. 새벽길 강철검 한 건이 표시된다.](docs/portfolio/media/market-filter.jpg)
+
+[시연 보기](docs/portfolio/auction-demo.md) · [로컬에서 실행](#거래-시연) · [입찰 트랜잭션 설계](docs/bid-request-flow.md)
 
 ## 핵심 설계와 검증
 
@@ -50,7 +54,11 @@ docker compose exec -T postgres psql -U rpg_auction -d rpg_auction -c "SELECT id
 
 로컬 기본 DB는 `127.0.0.1:5432/rpg_auction`입니다. DB 주소를 변경할 때는 `R2DBC_URL`과 `FLYWAY_URL`을 모두 같은 DB로 지정합니다. JDBC 주소는 `jdbc:postgresql://`, R2DBC 주소는 `r2dbc:postgresql://`로 시작합니다. 계정은 `R2DBC_USERNAME`, `R2DBC_PASSWORD`로 지정할 수 있고, 마이그레이션 전용 계정이 필요하면 `FLYWAY_USER`, `FLYWAY_PASSWORD`를 사용합니다.
 
-## 성채 병기고 시연
+## 거래 시연
+
+위 시연 자료는 실제 API에서 두 계정이 한 경매에 입찰한 뒤 정산되는 흐름과, 별도 경매가 유찰돼 아이템이 반환되는 흐름을 담았습니다. [영상·캡처와 검증 결과](docs/portfolio/auction-demo.md)
+
+아래 런처는 새 체크아웃에서 장비 다섯 종을 검색하고 단일 입찰부터 정산까지 따라 할 수 있는 로컬 절차입니다.
 
 Windows PowerShell, Java 21, Docker Desktop의 로컬 Linux 엔진, [`frontend/.node-version`](frontend/.node-version)의 Node.js를 준비합니다. 저장소 루트에서 아래 명령을 실행합니다.
 
@@ -59,7 +67,7 @@ npm.cmd --prefix frontend ci
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-auction-demo.ps1
 ```
 
-판매자·입찰자용 비밀번호를 가려진 프롬프트에 각각 15~128자로 입력합니다. 런처가 전용 PostgreSQL, Spring API, Vite를 시작합니다. `DEMO_READY`에 표시된 [성채 병기고](http://127.0.0.1:15173/market)를 열고 `sellerLogin`, `bidderLogin`으로 일반 창과 시크릿 창에 각각 로그인합니다.
+판매자·입찰자용 비밀번호를 가려진 프롬프트에 각각 15~128자로 입력합니다. 런처가 전용 PostgreSQL, Spring API, Vite를 시작합니다. `DEMO_READY`에 표시된 [경매 목록](http://127.0.0.1:15173/market)을 열고 `sellerLogin`, `bidderLogin`으로 일반 창과 시크릿 창에 각각 로그인합니다.
 
 1. 공개 경매 목록에서 `search`에 나온 `시연-<run>`을 검색하면 다섯 건이 나옵니다. `강화·옵션 필터`를 열고 `옵션 없음`을 적용하면 `+0`인 A만 나옵니다. 옵션 유무를 `전체`로 돌린 뒤 `공격력 최소값 (점)`에 `10`만 적용하면 네 건이 나옵니다.
 2. 최소 강화 `4`, 최대 강화 `5`, 공격력 `10`, 치명타 확률 최소값 `250`을 함께 적용하면 B 한 건이 남습니다. 상세에서 `+4`, `10점`, `2.5%`를 확인합니다.
@@ -90,3 +98,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-local-a
 전용 Compose DB와 임시 앱으로 회원 가입, 가입 때 받은 새벽길 연습검 등록, 입찰, 자동 정산을 확인합니다. DB 포트는 `15432`, 앱 포트는 `18081`이며 둘 다 루프백에 바인딩됩니다. 실행 결과에 경매·입찰·아이템 ID와 지갑 잔액이 표시됩니다. 앱은 종료하고 전용 DB와 이전 실행 결과는 보존합니다. [로컬 경매 시나리오](docs/local-auction-scenario.md)
 
 개발은 이슈 단위로 진행하며 PR에서 전체 빌드와 테스트를 실행합니다. [개발 워크플로](docs/development-workflow.md) · [에이전트 작업 규칙](AGENTS.md)
+
+## 라이선스와 자산 출처
+
+프로젝트에서 작성한 소스 코드에는 [MIT 라이선스](LICENSE)를 적용합니다. 프로젝트 자체 아트와 [시연 자료](docs/portfolio/)의 저작권은 권리자에게 유보됩니다. 제3자 자산은 각각의 라이선스를 따릅니다.
+
+- 경매소 문양, 아치, 감정대 인장과 새벽길 연습검 그림은 RPG Auction 디자인 시안에서 가져왔습니다.
+- 철과 구리 표면은 Poly Haven의 CC0 1.0 텍스처를 가공했습니다. [Poly Haven 라이선스](https://polyhaven.com/license) · [사용한 텍스처](frontend/src/assets/arsenal/SOURCES.md)
+- 도현체, Arsenal Sans KR(IBM Plex Sans KR 기반), Barlow Condensed는 SIL Open Font License 1.1을 따릅니다. [서체 출처](frontend/src/assets/arsenal/SOURCES.md) · [도현체 OFL](frontend/src/assets/arsenal/OFL-do-hyeon.txt) · [Arsenal Sans KR OFL](frontend/src/assets/arsenal/OFL-ibm-plex-sans-kr.txt) · [Barlow Condensed OFL](frontend/src/assets/arsenal/OFL-barlow-condensed.txt)
