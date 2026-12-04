@@ -1,18 +1,28 @@
 # RPG Auction
 
-RPG Auction은 RPG 아이템을 Gold로 거래하는 웹 경매장입니다. 강화 단계와 옵션으로 장비를 찾고, 판매 등록·경쟁 입찰·자동 정산 후 Gold와 아이템의 이동을 확인할 수 있습니다.
+RPG Auction은 RPG 아이템을 Gold로 거래하는 웹 경매장입니다. 강화 단계와 옵션으로 장비를 검색하고 입찰할 수 있습니다. 경매가 끝나면 정산 배치가 판매자에게 대금을 지급하고 낙찰자에게 아이템을 넘깁니다.
 
 ![강화 +4~+5, 공격력 10점 이상, 치명타 확률 250bp 이상으로 검색한 경매 목록. 새벽길 강철검 한 건이 표시된다.](docs/portfolio/media/market-filter.jpg)
 
-[시연 보기](docs/portfolio/auction-demo.md) · [로컬에서 실행](#거래-시연) · [입찰 트랜잭션 설계](docs/bid-request-flow.md)
+[시연 영상 다운로드 (1분 7초)](docs/portfolio/media/auction-demo.webm?raw=true) · [장면별 기록](docs/portfolio/auction-demo.md) · [로컬에서 실행](#거래-시연) · [입찰 트랜잭션 설계](docs/bid-request-flow.md)
 
 ## 핵심 설계와 검증
 
-| 거래에서 지켜야 할 조건 | 구현과 검증 |
-| --- | --- |
-| 여러 경매에서 같은 Gold를 두 번 쓸 수 없어야 합니다. | 입찰은 경매를 먼저 잠그고 필요한 지갑을 회원 ID 순서로 잠급니다. 가용 700 Gold로 500과 400을 동시에 입찰하면 하나만 성공하는지 PostgreSQL에서 확인합니다. [요청부터 커밋까지](docs/bid-request-flow.md) · [입찰 통합 테스트](src/test/java/com/example/rpgauction/bidding/BidServiceIntegrationTest.java) |
-| 응답을 잃어도 같은 입찰이 두 번 기록되면 안 됩니다. | 회원·경매·요청 ID로 확정 결과를 저장합니다. 같은 금액으로 다시 요청하면 같은 결과를 돌려주고, 성공한 입찰은 같은 `Location`에서 조회할 수 있습니다. [입찰 요구사항](docs/bidding-requirements.md) · [입찰 상세 계약](docs/bid-detail-query-api.md) |
-| 낙찰 대금과 아이템 소유권은 함께 이전해야 합니다. | 정산은 낙찰자의 예약 Gold 차감, 판매자 지급, 아이템 이전과 경매 종료를 한 트랜잭션에서 커밋합니다. 중간 쓰기가 실패하면 전부 롤백되는지 검증합니다. [DB 설계](docs/bidding-db-design.md) · [정산 통합 테스트](src/test/java/com/example/rpgauction/auction/AuctionSettlementIntegrationTest.java) |
+### 동시 입찰에서 지갑을 잠그는 이유
+
+경매 행을 먼저 잠그고, 필요한 지갑 행은 회원 ID 순서로 잠급니다. 지갑 락을 얻을 때 읽은 가용 잔액으로 승인 여부를 판단합니다. 서로 다른 경매에 입찰해도 같은 지갑의 잔액 확인과 예약은 차례로 처리됩니다. 실제 PostgreSQL에서 가용 700 Gold로 두 경매에 500 Gold와 400 Gold를 동시에 입찰했습니다. 한 건만 승인·예약됐고, 다른 입찰은 잔액 부족으로 거절됐습니다. [요청부터 커밋까지](docs/bid-request-flow.md) · [입찰 통합 테스트](src/test/java/com/example/rpgauction/bidding/BidServiceIntegrationTest.java)
+
+### 승인 응답이 사라졌을 때
+
+회원 ID·경매 ID·요청 ID를 키로 입찰 결과를 저장합니다. 승인된 입찰과 Gold 예약, 요청 결과는 한 트랜잭션에서 커밋합니다. 같은 회원이 같은 경매에 요청 ID와 금액을 그대로 보내면 저장한 결과를 돌려줍니다. 브라우저 테스트에서 첫 승인 응답을 가로채 전달하지 않고 같은 요청을 다시 보냈습니다. 재시도에서도 서버는 같은 `201 Created`, 응답 본문과 `Location`을 반환했습니다. 입찰 기록은 한 건이었고 예약 금액도 그대로였습니다. [입찰 요청 계약](docs/bidding-requirements.md) · [실제 API 브라우저 테스트](frontend/test/smoke/bid.mjs)
+
+### 정산 마지막 단계의 실패
+
+낙찰자의 예약 Gold 차감, 판매자 지급, 아이템 이전과 경매 종료를 한 트랜잭션으로 처리합니다. 테스트에서는 마지막 경매 상태 갱신을 실패시켜 먼저 처리한 지갑과 아이템 변경이 함께 롤백되는지 확인했습니다. 실패 조건을 제거한 뒤 다시 정산해 거래가 완료되는 것도 확인했습니다. [정산 설계](docs/bidding-db-design.md) · [정산 통합 테스트](src/test/java/com/example/rpgauction/auction/AuctionSettlementIntegrationTest.java)
+
+### 원본 DB 없이 복원하기
+
+원본 DB에 연결할 수 없는 Linux 환경에서 완료 백업을 새 PostgreSQL 볼륨에 복원했습니다. 경매·입찰 기록, 회원별 가용·예약 Gold, 아이템 소유권을 백업 기준값과 대조했습니다. 체크섬이 맞지 않는 백업은 볼륨 생성 전에 막았습니다. 복원한 DB의 Gold 대사가 어긋나거나 아이템 사양이 백업 보고서와 다르면 앱 기동 전에 멈추는지도 확인했습니다. [복구 리허설과 회귀 테스트](docs/staging-deployment.md#백업-복원-회귀-ci)
 
 현재 실행 단위는 앱 한 개와 PostgreSQL입니다. Spring WebFlux가 HTTP 요청을 받고, 서비스가 R2DBC 트랜잭션을 구성합니다. 저장소에서는 `DatabaseClient`로 PostgreSQL의 행 락과 조건부 갱신을 SQL에 명시합니다. Flyway는 앱 시작 시 JDBC로 같은 DB의 스키마를 갱신합니다.
 
@@ -56,11 +66,9 @@ docker compose exec -T postgres psql -U rpg_auction -d rpg_auction -c "SELECT id
 
 ## 거래 시연
 
-위 시연 자료는 실제 API에서 두 계정이 한 경매에 입찰한 뒤 정산되는 흐름과, 별도 경매가 유찰돼 아이템이 반환되는 흐름을 담았습니다. [영상·캡처와 검증 결과](docs/portfolio/auction-demo.md)
+영상에서는 두 입찰자가 같은 경매에서 서로 추월하고, 정산 후 낙찰자가 아이템을 받습니다. 입찰이 없어 아이템이 반환된 장면도 담았습니다. [영상과 장면별 기록](docs/portfolio/auction-demo.md)
 
-아래 런처는 새 체크아웃에서 장비 다섯 종을 검색하고 단일 입찰부터 정산까지 따라 할 수 있는 로컬 절차입니다.
-
-Windows PowerShell, Java 21, Docker Desktop의 로컬 Linux 엔진, [`frontend/.node-version`](frontend/.node-version)의 Node.js를 준비합니다. 저장소 루트에서 아래 명령을 실행합니다.
+로컬 런처로 장비 다섯 종 검색과 500 Gold 입찰 한 건의 정산을 따라 할 수 있습니다. Windows PowerShell, Java 21, Docker Desktop의 로컬 Linux 엔진, [`frontend/.node-version`](frontend/.node-version)의 Node.js를 준비하고 저장소 루트에서 실행합니다.
 
 ```powershell
 npm.cmd --prefix frontend ci

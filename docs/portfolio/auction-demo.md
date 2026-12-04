@@ -2,19 +2,19 @@
 
 [RPG Auction 거래 시연 영상 (1분 7초)](media/auction-demo.webm?raw=true) · [장면별 캡처](#장면별-캡처) · [로컬에서 실행](../../README.md#거래-시연)
 
-`d858169`의 Spring API, PostgreSQL 17과 웹 화면을 격리된 로컬 환경에서 실행했습니다. 화면 캡처에 표시된 ‘성채 병기고’는 웹 화면의 테마입니다. Playwright Chromium으로 거래를 재현하고, 실제 화면을 자막과 함께 편집했습니다. 촬영에서 등록 유예와 마감 대기 시간을 줄였고, 정산은 앱의 자동 배치로 실행했습니다.
+두 입찰자가 같은 검에 입찰하고, 마감 뒤 판매자가 대금을 받고 낙찰자가 검을 받는 과정입니다. `d858169`의 Spring API와 PostgreSQL 17을 로컬에서 실행하고 Playwright Chromium으로 화면을 캡처했습니다. 촬영할 때는 등록 유예와 마감 대기를 줄였습니다. 대금 지급과 아이템 이전은 앱의 정산 배치가 처리했습니다. 화면에 보이는 ‘성채 병기고’는 RPG Auction의 화면 테마입니다.
 
 ## 장면별 캡처
 
 ### 강화·옵션 검색
 
-`새벽길 강철검`을 검색하면 같은 이름의 경매 다섯 건이 나옵니다. 강화 `+4~+5`, 공격력 `10점 이상`, 치명타 확률 `250bp 이상`을 함께 적용하면 경매 #2 한 건이 남습니다. 상세에서 등록 시점의 강화 `+4`, 공격력 `10점`, 치명타 확률 `2.5%`를 확인했습니다. [이름 검색 결과 다섯 건](media/market-five.jpg) · [경매 상세](media/auction-spec.jpg)
+이름으로 `새벽길 강철검`을 찾으면 다섯 건이 나옵니다. 강화 +4~+5, 공격력 10점 이상, 치명타 확률 250bp 이상을 적용하면 경매 #2만 남습니다. 상세 화면에는 등록 당시 사양인 +4, 공격력 10점, 치명타 확률 2.5%가 표시됩니다. [이름 검색 결과 다섯 건](media/market-five.jpg) · [경매 상세](media/auction-spec.jpg)
 
 ![강화와 두 옵션 조건을 적용한 목록에 경매 #2 새벽길 강철검만 남아 있다.](media/market-filter.jpg)
 
 ### 추월과 재입찰
 
-세 회원은 각각 1,000 Gold로 시작했습니다. A가 경매 #2에 200 Gold를 입찰하자 200 Gold가 예약됐습니다. B가 300 Gold를 입찰한 뒤 A의 내역은 `추월`로 바뀌고 A의 예약액은 0으로 돌아갔습니다. A가 301 Gold를 다시 입찰하자 B의 예약도 풀렸습니다. [A의 첫 예약](media/first-reserve.jpg) · [추월 직후 A의 지갑](media/released-wallet.jpg) · [301 Gold 재입찰 접수](media/rebid.jpg)
+판매자와 입찰자 A·B는 각각 1,000 Gold로 시작했습니다. A가 200 Gold에 입찰한 뒤 B가 300 Gold를 걸자 A의 내역에 `추월`이 표시됐고, A의 예약 Gold가 다시 가용 잔액으로 돌아왔습니다. A는 301 Gold를 다시 입찰했고, 이번에는 B의 예약이 풀렸습니다. [A의 첫 예약](media/first-reserve.jpg) · [추월 직후 A의 지갑](media/released-wallet.jpg) · [301 Gold 재입찰 접수](media/rebid.jpg)
 
 ![입찰자 A의 내 입찰 내역에 경매 #2, 200 Gold, 입찰 결과 추월이 표시된다.](media/outbid.jpg)
 
@@ -26,7 +26,7 @@
 
 ### 낙찰 정산
 
-판매 내역은 `낙찰 완료`, 낙찰가는 301 Gold입니다. A의 새 입찰은 `낙찰`, A의 최초 입찰과 B의 입찰은 `미낙찰`로 확인했습니다. 지갑 합계는 정산 전후 모두 3,000 Gold입니다. [판매 내역](media/sold.jpg) · [판매자 지갑](media/seller-wallet.jpg) · [낙찰자 지갑](media/winner-wallet.jpg)
+정산 뒤 판매 내역에 301 Gold가 낙찰가로 표시됐습니다. A의 301 Gold 입찰은 `낙찰`, A의 첫 입찰과 B의 입찰은 `미낙찰`로 표시됐습니다. 정산 전후 세 지갑의 합계는 3,000 Gold였습니다. [판매 내역](media/sold.jpg) · [판매자 지갑](media/seller-wallet.jpg) · [낙찰자 지갑](media/winner-wallet.jpg)
 
 | 회원 | 정산 후 가용 (Gold) | 정산 후 예약 (Gold) |
 | --- | ---: | ---: |
@@ -36,18 +36,19 @@
 
 ![낙찰자 인벤토리에 새벽길 강철검이 판매 가능 상태로 표시된다.](media/winner-inventory.jpg)
 
-등록한 아이템 ID `5`는 판매자 인벤토리에서 빠지고 A의 인벤토리에서 `AVAILABLE`이 됐습니다. PostgreSQL에서도 같은 아이템 ID의 소유자가 A로 바뀐 것을 확인했습니다.
+판매자가 등록한 검(ID `5`)이 A의 인벤토리에 `판매 가능` 상태로 들어왔습니다. 판매자 목록에서 같은 검이 빠졌고, PostgreSQL에서도 ID `5`의 소유자가 A로 바뀐 것을 확인했습니다.
 
 ### 유찰 후 아이템 반환
 
-별도 판매자가 새벽길 연습검을 시작가 450 Gold로 올렸습니다. 입찰 없이 마감되자 경매 #6은 `UNSOLD`로 종료됐습니다. 같은 아이템 ID `9`가 판매자 인벤토리에서 `경매 보관 중`에서 `판매 가능`으로 바뀌었고, 판매자 잔액은 전후 모두 가용 1,000 / 예약 0 Gold였습니다. [마감 전 보관](media/unsold-held.jpg) · [유찰 판매 내역](media/unsold-sale.jpg)
+다른 판매자는 새벽길 연습검을 450 Gold에 올렸습니다. 입찰 없이 마감된 경매 #6은 `유찰`로 끝났습니다. 검(ID `9`)은 판매자 인벤토리에서 다시 판매할 수 있게 됐고, 지갑은 가용 1,000 Gold와 예약 0 Gold 그대로였습니다. [마감 전 보관](media/unsold-held.jpg) · [유찰 판매 내역](media/unsold-sale.jpg)
 
 ![유찰 판매자의 인벤토리에서 새벽길 연습검이 판매 가능으로 돌아왔고 판매 등록 버튼이 보인다.](media/unsold-returned.jpg)
 
 ## 재현과 자산 출처
 
 - [Windows 로컬 데모](../../README.md#거래-시연)에서 장비 다섯 종 검색과 단일 입찰 정산을 따라 할 수 있습니다.
-- [Web smoke](../../.github/workflows/web-smoke.yml)는 격리된 PostgreSQL과 실제 API로 [강화·옵션 검색](../../frontend/test/smoke/item-spec.mjs), [추월·재입찰과 유찰 반환](../../frontend/test/smoke/bid.mjs)을 확인합니다.
+- Web smoke에서는 강화·옵션 검색과 거래를 실제 API로 실행합니다. 잔액을 넘는 동시 입찰과 승인 응답을 잃은 뒤 같은 요청을 보내는 경우도 포함합니다. [검색 테스트](../../frontend/test/smoke/item-spec.mjs) · [입찰 테스트](../../frontend/test/smoke/bid.mjs) · [검증 워크플로](../../.github/workflows/web-smoke.yml)
+- 입찰 트랜잭션과 정산 실패·복원 사례는 README에서 확인할 수 있습니다. [핵심 설계와 검증](../../README.md#핵심-설계와-검증)
 - 영상과 캡처는 같은 화면 자산을 사용합니다. 프로젝트 시안의 그림, Poly Haven CC0 1.0 텍스처, SIL OFL 1.1 서체의 출처와 원문은 README에서 확인할 수 있습니다. [자산 출처와 고지](../../README.md#라이선스와-자산-출처)
 
 ## 시연 자료 이용 범위
